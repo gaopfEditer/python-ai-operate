@@ -120,9 +120,9 @@ def _empty_state() -> Dict[str, Any]:
             "skip_non_trade": False,
             "push_enabled": True,
             # 分时自动监听（北京时间阶梯频率）
-            "watch_enabled": False,
+            "watch_enabled": True,
             # 周期抓取：5–15 分钟随机间隔
-            "cycle_enabled": False,
+            "cycle_enabled": True,
             "last_crawl_at": "",
             "first_crawl_hours": 8,
             "cycle_min_minutes": 5,

@@ -685,10 +685,12 @@
           </div>
         </div>
         <div class="sig-mode-tabs" role="tablist">
-          <button type="button" class="sig-mode-tab on" data-sig-mode="list" role="tab" aria-selected="true">列表信号 <span id="sigCycleTabMark" class="sig-cycle-mark" hidden>周期</span><span id="sigKolRtTabMark" class="sig-cycle-mark" hidden>实时</span></button>
-          <button type="button" class="sig-mode-tab" data-sig-mode="user" role="tab" aria-selected="false">博主回溯</button>
-          <button type="button" class="sig-mode-tab" data-sig-mode="binance" role="tab" aria-selected="false">币安广场 <span id="sigBsCycleTabMark" class="sig-cycle-mark" hidden>周期</span></button>
-          <button type="button" class="sig-mode-tab" data-sig-mode="value" role="tab" aria-selected="false">价值回归</button>
+          <button type="button" class="sig-mode-tab on" data-sig-mode="list" role="tab" aria-selected="true">推特信号 <span id="sigCycleTabMark" class="sig-cycle-mark" hidden>周期</span><span id="sigKolRtTabMark" class="sig-cycle-mark" hidden>实时</span></button>
+          <button type="button" class="sig-mode-tab" data-sig-mode="user" role="tab" aria-selected="false">推特回溯</button>
+          <button type="button" class="sig-mode-tab" data-sig-mode="binance" role="tab" aria-selected="false">币安信号 <span id="sigBsCycleTabMark" class="sig-cycle-mark" hidden>周期</span></button>
+          <button type="button" class="sig-mode-tab" data-sig-mode="value" role="tab" aria-selected="false">币安回溯</button>
+          <button type="button" class="sig-mode-tab" data-sig-mode="copy" role="tab" aria-selected="false">币安带单 <span id="sigCopyCycleTabMark" class="sig-cycle-mark" hidden>周期</span></button>
+          <button type="button" class="sig-mode-tab" data-sig-mode="copy_bf" role="tab" aria-selected="false">币安带单回溯</button>
         </div>
         <div id="sigRtActiveBanner" class="sig-rt-active-banner" hidden role="status">
           <span id="sigRtActiveBannerText" class="sig-rt-active-banner-text"></span>
@@ -700,17 +702,17 @@
           </span>
         </div>
         <div id="sigFeedViewTabsWrap" class="sig-feed-view-tabs-wrap">
-          <nav id="sigListFeedTabs" class="sig-list-feed-tabs sig-cards-view-tabs" role="tablist" aria-label="列表信号数据视图" hidden>
-            <button type="button" class="sig-cards-view-tab" data-sig-cards-view="realtime" role="tab">实时</button>
-            <button type="button" class="sig-cards-view-tab on" data-sig-cards-view="history" role="tab">历史回溯</button>
+          <nav id="sigListFeedTabs" class="sig-list-feed-tabs sig-cards-view-tabs" role="tablist" aria-label="推特信号数据视图" hidden>
+            <button type="button" class="sig-cards-view-tab on" data-sig-cards-view="realtime" role="tab">实时</button>
+            <button type="button" class="sig-cards-view-tab" data-sig-cards-view="history" role="tab">历史回溯</button>
           </nav>
-          <nav id="sigBsFeedTabs" class="sig-list-feed-tabs sig-cards-view-tabs" role="tablist" aria-label="币安广场抓取方式" hidden>
-            <button type="button" class="sig-cards-view-tab" data-sig-bs-feed="realtime" role="tab">实时</button>
-            <button type="button" class="sig-cards-view-tab on" data-sig-bs-feed="history" role="tab">历史回溯</button>
+          <nav id="sigBsFeedTabs" class="sig-list-feed-tabs sig-cards-view-tabs" role="tablist" aria-label="币安信号抓取方式" hidden>
+            <button type="button" class="sig-cards-view-tab on" data-sig-bs-feed="realtime" role="tab">实时</button>
+            <button type="button" class="sig-cards-view-tab" data-sig-bs-feed="history" role="tab">历史回溯</button>
           </nav>
         </div>
         <div id="sigModeList">
-        <div id="sigListHistoryPanel" class="sig-list-feed-panel">
+        <div id="sigListHistoryPanel" class="sig-list-feed-panel" hidden>
         <div class="sig-config form-grid">
           <label class="field full">
             <span>列表链接或 ID</span>
@@ -725,11 +727,11 @@
             <input id="sigMaxTweets" type="number" min="5" max="120" value="40" />
           </label>
           <label class="field check">
-            <input id="sigWatchEnabled" type="checkbox" />
+            <input id="sigWatchEnabled" type="checkbox" checked />
             <span>分时自动监听（北京时间阶梯频率）</span>
           </label>
           <label class="field check">
-            <input id="sigCycleEnabled" type="checkbox" />
+            <input id="sigCycleEnabled" type="checkbox" checked />
             <span>周期抓取（5–15 分钟随机间隔）</span>
           </label>
           <label class="field">
@@ -811,7 +813,7 @@
           </section>
         </div>
 
-        <div id="sigListRealtimePanel" class="sig-list-feed-panel" hidden>
+        <div id="sigListRealtimePanel" class="sig-list-feed-panel">
           <section id="sigKolRealtimeBlock" class="sig-meta-block sig-kol-realtime" aria-label="KOL 实时获取">
             <div class="sig-meta-row">
               <h3 class="sig-sub">KOL 实时获取</h3>
@@ -930,7 +932,7 @@
             </label>
           </div>
 
-          <div id="sigBsHistoryPanel" class="sig-list-feed-panel">
+          <div id="sigBsHistoryPanel" class="sig-list-feed-panel" hidden>
             <div class="sig-config form-grid">
               <label class="field">
                 <span>回溯范围</span>
@@ -959,10 +961,10 @@
             <pre id="sigBsRunLog" class="sig-run-log" hidden></pre>
           </div>
 
-          <div id="sigBsRealtimePanel" class="sig-list-feed-panel" hidden>
+          <div id="sigBsRealtimePanel" class="sig-list-feed-panel">
             <div class="sig-config form-grid sig-kol-realtime-grid">
               <label class="field check full">
-                <input id="sigBsCycleEnabled" type="checkbox" />
+                <input id="sigBsCycleEnabled" type="checkbox" checked />
                 <span>开启周期抓取（5–15 分钟随机间隔，后台持续）</span>
               </label>
               <label class="field">
@@ -984,6 +986,69 @@
             </div>
             <p id="sigBsRealtimeStatus" class="status"></p>
           </div>
+        </div>
+
+        <div id="sigModeCopy" hidden>
+          <div class="sig-config form-grid">
+            <p class="muted full" style="margin:0;font-size:.78rem">
+              配置见 <code>config/binance_copy_trading_signals.yaml</code>。CDP 打开带单详情 →「最新操作记录」→ 解析开多/开空并推送 Cards API（与币安信号相同）。
+            </p>
+            <label class="field check full">
+              <input id="sigCopyCycleEnabled" type="checkbox" checked />
+              <span>开启周期抓取（5–15 分钟随机，后台持续）</span>
+            </label>
+            <label class="field">
+              <span>增量时间窗（小时）</span>
+              <input id="sigCopyCycleCutoffHours" type="number" min="1" max="48" value="24" />
+            </label>
+            <label class="field">
+              <span>每带单员最多条</span>
+              <input id="sigCopyMaxRecords" type="number" min="5" max="120" value="50" />
+            </label>
+            <label class="field check full">
+              <input id="sigCopyPersist" type="checkbox" />
+              <span>抓取后入库 SQLite（默认仅预览下方列表）</span>
+            </label>
+            <label class="field check full">
+              <input id="sigCopyPush" type="checkbox" />
+              <span>入库后推送 Cards API（需先勾选入库；避免抓取阻塞超时）</span>
+            </label>
+            <p id="sigCopyCycleHint" class="status full" style="grid-column:1/-1;margin:0">周期未开启</p>
+            <div class="field full sig-action-bar" style="grid-column:1/-1">
+              <button id="btnSigCopySave" class="btn ghost" type="button">保存配置</button>
+              <button id="btnSigCopyCycleToggle" class="btn ghost" type="button">开启周期抓取</button>
+              <button id="btnSigCopyRunNow" class="btn primary" type="button">立即抓取（增量）</button>
+              <button id="btnSigCopyPause" class="btn ghost" type="button" disabled>暂停</button>
+              <button id="btnSigCopyStop" class="btn danger" type="button" disabled>终止</button>
+            </div>
+          </div>
+          <p id="sigCopyStatus" class="status"></p>
+          <pre id="sigCopyRunLog" class="sig-run-log" hidden></pre>
+        </div>
+
+        <div id="sigModeCopyBf" hidden>
+          <div class="sig-config form-grid">
+            <label class="field">
+              <span>回溯范围</span>
+              <select id="sigCopyBfRange">
+                <option value="last_7d">近7天</option>
+                <option value="last_14d">近14天</option>
+                <option value="last_30d">近30天</option>
+                <option value="this_month">本月</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>滚动轮数（每轮下拉时间线）</span>
+              <input id="sigCopyBfScrollRounds" type="number" min="3" max="40" value="12" />
+            </label>
+            <div class="field full sig-action-bar">
+              <button id="btnSigCopyBfRun" class="btn primary" type="button">一键抓取（回溯）</button>
+              <button id="btnSigCopyBfPause" class="btn ghost" type="button" disabled>暂停</button>
+              <button id="btnSigCopyBfStop" class="btn danger" type="button" disabled>终止</button>
+            </div>
+          </div>
+          <p id="sigCopyBfStatus" class="status"></p>
+          <pre id="sigCopyBfRunLog" class="sig-run-log" hidden></pre>
         </div>
 
         <div id="sigModeValue" hidden>
@@ -1074,6 +1139,14 @@
             </div>
             <div id="sigFilterKolList" class="sig-blogger-list sig-cards-filter-chips" role="group" aria-label="卡片 KOL 筛选"></div>
             <p class="muted sig-filter-kol-hint">未勾选 = 全部 KOL</p>
+          </div>
+
+          <div id="sigCardsFilterCopyBlock" class="sig-cards-filter-section" hidden>
+            <div class="sig-blogger-head sig-cards-filter-blogger-head">
+              <span class="sig-cards-filter-label">带单员（yaml）</span>
+            </div>
+            <div id="sigCopyLeadList" class="sig-blogger-list sig-cards-filter-chips" role="group" aria-label="币安带单员"></div>
+            <p id="sigCopyTripSummary" class="muted sig-copy-trip-summary" hidden></p>
           </div>
 
           <div id="sigCardsFilterBsBlock" class="sig-cards-filter-section" hidden>
@@ -1411,6 +1484,6 @@
   <script src="/taxonomy-page.js?v=20260930b"></script>
   <script src="/tasks-data.js?v=20260920n"></script>
   <script src="/tasks.js?v=20260922b"></script>
-  <script src="/app.js?v=20261104a"></script>
+  <script src="/app.js?v=20261128f"></script>
 </body>
 </html>

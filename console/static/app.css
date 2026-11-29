@@ -3352,6 +3352,48 @@ label.publish-media-add {
   font-family: var(--mono);
   font-weight: 600;
 }
+.sig-copy-settlement {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0 0 0.45rem;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--line, #e5e7eb);
+  background: #f8fafc;
+}
+.sig-copy-settlement.is-open {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+.sig-copy-settlement.is-settled.is-win {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+.sig-copy-settlement.is-settled.is-loss {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+.sig-copy-settlement-sym {
+  font-family: var(--mono, ui-monospace, Menlo, monospace);
+  font-size: 0.82rem;
+}
+.sig-copy-settlement-pnl {
+  font-family: var(--mono, ui-monospace, Menlo, monospace);
+  font-size: 0.88rem;
+}
+.sig-copy-settlement-tag {
+  font-size: 0.7rem;
+  font-weight: 500;
+  opacity: 0.85;
+}
 .sig-author { font-size: .8rem; font-weight: 600; }
 .sig-author .sig-handle {
   font-weight: 500;

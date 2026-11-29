@@ -312,34 +312,50 @@ def _default_platforms() -> List[str]:
 def publish_payload_signal_fields(body: Optional[Dict[str, Any]] = None, *, job_id: str = "") -> Dict[str, Any]:
     """Forward job_id and card signal fields into _run_publish / publish_log."""
     row = body if isinstance(body, dict) else {}
+    nested = row.get("signal") if isinstance(row.get("signal"), dict) else {}
     out: Dict[str, Any] = {}
-    jid = str(job_id or row.get("job_id") or row.get("jobId") or "").strip()
+    jid = str(job_id or row.get("job_id") or row.get("jobId") or nested.get("job_id") or "").strip()
     if jid:
         out["job_id"] = jid
-    channel = str(row.get("channel") or row.get("channelName") or row.get("channel_name") or "").strip()
+    channel = str(
+        row.get("channel")
+        or row.get("channelName")
+        or row.get("channel_name")
+        or nested.get("channel")
+        or nested.get("channelName")
+        or ""
+    ).strip()
     if channel:
         out["channel"] = channel
         out["channelName"] = channel
-    symbol = str(row.get("symbol") or "").strip()
+    symbol = str(row.get("symbol") or nested.get("symbol") or "").strip()
     if symbol:
         out["symbol"] = symbol
-    direction = str(row.get("direction") or "").strip()
+    direction = str(row.get("direction") or nested.get("direction") or "").strip()
     if direction:
         out["direction"] = direction
     card_id = row.get("cardId")
     if card_id in (None, ""):
         card_id = row.get("card_id")
+    if card_id in (None, ""):
+        card_id = nested.get("cardId") or nested.get("card_id")
     if card_id not in (None, ""):
         out["cardId"] = card_id
+        out["card_id"] = card_id
     opened = str(
         row.get("cardOpenedAt")
         or row.get("card_opened_at")
         or row.get("openedAt")
         or row.get("signalAt")
+        or nested.get("cardOpenedAt")
+        or nested.get("card_opened_at")
+        or nested.get("openedAt")
+        or nested.get("signalAt")
         or ""
     ).strip()
     if opened:
         out["cardOpenedAt"] = opened
+        out["card_opened_at"] = opened
     return out
 
 
@@ -388,6 +404,13 @@ def run_trade_signal_pipeline(body: Dict[str, Any]) -> Dict[str, Any]:
     event = str(body.get("event") or body.get("phase") or "entry").strip() or "entry"
     job_id = str(body.get("job_id") or body.get("jobId") or "").strip()
     signal_fields = publish_payload_signal_fields(body, job_id=job_id)
+    for k, v in signal_fields.items():
+        if v in (None, ""):
+            continue
+        if k in ("channelName",):
+            continue
+        if body.get(k) in (None, ""):
+            body[k] = v
     narrative = str(body.get("narrative") or body.get("body") or body.get("rawContent") or "").strip()
     note = str(body.get("note") or "").strip()
     entry = str(body.get("entry") or "").strip()

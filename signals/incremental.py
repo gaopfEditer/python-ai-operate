@@ -73,6 +73,34 @@ def build_x_known_checker(extra: Optional[Set[str]] = None) -> KnownFn:
     return _check
 
 
+def build_copy_known_checker(extra: Optional[Set[str]] = None) -> KnownFn:
+    from signals.binance_copy_trading.store import load_state
+    from signals.card_db import connect, init_db
+
+    st = load_state()
+    known = {str(x).strip() for x in (st.get("seen_content_ids") or []) if str(x).strip()}
+    init_db()
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT tweet_id FROM signal_cards WHERE list_id LIKE 'binance:copy:%'"
+            ).fetchall()
+            for row in rows:
+                tid = str(row["tweet_id"] if hasattr(row, "__getitem__") else row[0]).strip()
+                if tid:
+                    known.add(tid)
+    except Exception:
+        pass
+    if extra:
+        known |= {str(x).strip() for x in extra if str(x).strip()}
+
+    def _check(tid: str) -> bool:
+        t = str(tid or "").strip()
+        return bool(t and t in known)
+
+    return _check
+
+
 def build_square_known_checker(extra: Optional[Set[str]] = None) -> KnownFn:
     from signals.binance_square.store import known_square_content_ids
 

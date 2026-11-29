@@ -45,6 +45,12 @@ def _user_scope_id(handle: str) -> str:
     return f"user:{h.lower()}" if h else ""
 
 
+def _normalize_filter_handle(raw: str) -> str:
+    """X @handle 与币安 Square profile id（可含连字符、长 slug）统一用于 SQL 筛选。"""
+    h = _parse_user_handle(str(raw or "")) or str(raw or "").strip().lstrip("@")
+    return h.lower() if h else ""
+
+
 def _parse_list_id(raw: str) -> str:
     text = (raw or "").strip()
     if not text:
@@ -566,18 +572,18 @@ def db_list_cards(
 
     init_db()
     lid = _parse_list_id(list_id) if list_id and not str(list_id).startswith("user:") else str(list_id or "").strip()
-    handle = _parse_user_handle(user_handle) or ""
+    handle = _normalize_filter_handle(user_handle)
     if str(list_id).startswith("user:"):
-        handle = _parse_user_handle(list_id.split(":", 1)[-1]) or handle
+        handle = _normalize_filter_handle(list_id.split(":", 1)[-1]) or handle
 
     handles: List[str] = []
     if user_handles:
         for raw in user_handles:
-            h = _parse_user_handle(str(raw)) or str(raw or "").strip().lstrip("@")
-            if h:
-                handles.append(h.lower())
-    if handle and handle.lower() not in handles:
-        handles.append(handle.lower())
+            h = _normalize_filter_handle(str(raw))
+            if h and h not in handles:
+                handles.append(h)
+    if handle and handle not in handles:
+        handles.append(handle)
 
     clauses: List[str] = []
     params: List[Any] = []
@@ -588,9 +594,12 @@ def db_list_cards(
     if handles:
         or_parts: List[str] = []
         for hlow in handles:
-            scope = _user_scope_id(hlow)
-            or_parts.append("(user_handle=? OR list_id=? OR lower(author) LIKE ?)")
-            params.extend([hlow, scope, f"@{hlow}"])
+            scope_user = _user_scope_id(hlow)
+            scope_binance = f"binance:{hlow}"
+            or_parts.append(
+                "(user_handle=? OR list_id=? OR list_id=? OR lower(author) LIKE ?)"
+            )
+            params.extend([hlow, scope_user, scope_binance, f"@{hlow}"])
         clauses.append(f"({' OR '.join(or_parts)})")
 
     if from_ts is not None:

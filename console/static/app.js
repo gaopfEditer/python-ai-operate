@@ -67,8 +67,8 @@ const state = {
   labConfigActiveTab: "general",
   labConfigProfiles: [],
   sigMode: "list",
-  sigCardsView: "history",
-  sigBsFeedView: "history",
+  sigCardsView: "realtime",
+  sigBsFeedView: "realtime",
   sigConfig: {},
   kolRealtimeSessionId: "",
   tcPage: 1,
@@ -6737,6 +6737,11 @@ function bind() {
     persistSigCardsFilter();
     loadSignalCards();
   });
+  $("#sigCopyLeadList")?.addEventListener("change", (e) => {
+    if (e.target?.matches?.("[data-copy-lead-id]")) {
+      if (state.sigMode === "copy" || state.sigMode === "copy_bf") loadSignalCards();
+    }
+  });
   $("#sigFilterRange")?.addEventListener("change", () => {
     syncSigFilterCustomVisibility();
     persistSigCardsFilter();
@@ -6878,6 +6883,20 @@ function bind() {
   });
   $("#btnSigBsSaveCfg")?.addEventListener("click", () =>
     saveSigBinanceConfig().catch((e) => setStatus($("#sigBsStatus"), String(e), "error"))
+  );
+  $("#btnSigCopySave")?.addEventListener("click", () =>
+    saveSigCopyConfig().catch((e) => setStatus($("#sigCopyStatus"), String(e), "error"))
+  );
+  $("#btnSigCopyCycleToggle")?.addEventListener("click", () =>
+    toggleSigCopyCycle().catch((e) => setStatus($("#sigCopyStatus"), String(e), "error"))
+  );
+  $("#btnSigCopyRunNow")?.addEventListener("click", () =>
+    runSigCopyCrawl({ realtime: true }).catch((e) => setStatus($("#sigCopyStatus"), String(e), "error"))
+  );
+  $("#btnSigCopyBfRun")?.addEventListener("click", () =>
+    runSigCopyCrawl({ realtime: false }).catch((e) =>
+      setStatus($("#sigCopyBfStatus"), String(e), "error")
+    )
   );
   $("#btnSigBsSelectAll")?.addEventListener("click", () => {
     setSigBsProfileSelection(true);
@@ -7355,6 +7374,7 @@ async function loadSignalsPanel() {
     /* ignore */
   }
   if (state.sigMode === "binance") await loadSigBinancePanel();
+  if (state.sigMode === "copy" || state.sigMode === "copy_bf") await loadSigCopyPanel();
   await loadSignalCards();
   loadSigBacktestLast();
 }
@@ -7549,7 +7569,11 @@ function applySigModeUi(mode) {
         ? "value"
         : mode === "binance"
           ? "binance"
-          : "list";
+          : mode === "copy"
+            ? "copy"
+            : mode === "copy_bf"
+              ? "copy_bf"
+              : "list";
   state.sigMode = m;
   document.querySelectorAll(".sig-mode-tab[data-sig-mode]").forEach((btn) => {
     const on = btn.getAttribute("data-sig-mode") === m;
@@ -7560,10 +7584,14 @@ function applySigModeUi(mode) {
   const userBox = $("#sigModeUser");
   const binanceBox = $("#sigModeBinance");
   const valueBox = $("#sigModeValue");
+  const copyBox = $("#sigModeCopy");
+  const copyBfBox = $("#sigModeCopyBf");
   if (listBox) listBox.hidden = m !== "list";
   if (userBox) userBox.hidden = m !== "user";
   if (binanceBox) binanceBox.hidden = m !== "binance";
   if (valueBox) valueBox.hidden = m !== "value";
+  if (copyBox) copyBox.hidden = m !== "copy";
+  if (copyBfBox) copyBfBox.hidden = m !== "copy_bf";
   const tradeFilter = $("#sigFilterTrade")?.closest("label");
   if (tradeFilter) tradeFilter.hidden = m === "value";
   const backtestSec = document.querySelector(".sig-meta-backtest");
@@ -7586,8 +7614,18 @@ function applySigModeUi(mode) {
 function restoreSigModeFromStorage() {
   try {
     const saved = localStorage.getItem(APP_SIG_MODE_LS);
-    if (saved === "user" || saved === "list" || saved === "value" || saved === "binance") {
+    if (
+      saved === "user" ||
+      saved === "list" ||
+      saved === "value" ||
+      saved === "binance" ||
+      saved === "copy" ||
+      saved === "copy_bf"
+    ) {
       applySigModeUi(saved);
+      if (saved === "copy" || saved === "copy_bf") {
+        loadSigCopyPanel().catch(() => {});
+      }
     }
   } catch (_) {
     /* ignore corrupt cache */
@@ -7602,7 +7640,274 @@ async function switchSigMode(mode) {
     /* ignore quota */
   }
   if (state.sigMode === "binance") await loadSigBinancePanel();
+  if (state.sigMode === "copy" || state.sigMode === "copy_bf") await loadSigCopyPanel();
   await loadSignalCards();
+}
+
+let _sigCopyLeadsCache = [];
+let _sigCopyPreviewCache = [];
+let _sigCopyLeadListSig = "";
+
+async function loadSigCopyPanel() {
+  const leadBox = $("#sigCopyLeadList");
+  const hasLeadChips = leadBox?.querySelector?.("[data-copy-lead-id]");
+  if (!hasLeadChips && !_sigCopyLeadsCache.length) {
+    renderSigCopyLeadList([], { loading: true });
+  }
+  try {
+    const data = await api("/api/signals/binance-copy/config");
+    renderSigCopyTripSummary(data.round_trip_summary);
+    if (!data.success) throw new Error(data.error || "接口返回失败");
+    const cfg = data.config || {};
+    _sigCopyLeadsCache = Array.isArray(cfg.leads) ? cfg.leads : [];
+    renderSigCopyLeadList(_sigCopyLeadsCache);
+    if ($("#sigCopyMaxRecords")) $("#sigCopyMaxRecords").value = cfg.max_records_per_lead ?? 50;
+    if ($("#sigCopyCycleCutoffHours"))
+      $("#sigCopyCycleCutoffHours").value = cfg.cycle_cutoff_hours ?? 24;
+    if ($("#sigCopyPersist")) $("#sigCopyPersist").checked = !!cfg.persist_cards;
+    if ($("#sigCopyPush")) $("#sigCopyPush").checked = !!cfg.push_enabled;
+    if ($("#sigCopyBfScrollRounds")) $("#sigCopyBfScrollRounds").value = cfg.scroll_rounds ?? 12;
+    if ($("#sigCopyBfRange") && cfg.backfill_range) $("#sigCopyBfRange").value = cfg.backfill_range;
+    const cycle = data.cycle || {};
+    if ($("#sigCopyCycleEnabled")) $("#sigCopyCycleEnabled").checked = !!cycle.cycle_enabled;
+    const hint = $("#sigCopyCycleHint");
+    if (hint) {
+      hint.textContent = cycle.cycle_enabled
+        ? `周期已开启 · 上次 ${cycle.last_run_at || "—"} · 下次约 ${cycle.next_run_at || "—"}`
+        : "周期未开启";
+    }
+    const tab = document.querySelector('.sig-mode-tab[data-sig-mode="copy"]');
+    if (tab) tab.classList.toggle("is-cycling", !!cycle.cycle_enabled);
+    const mark = $("#sigCopyCycleTabMark");
+    if (mark) {
+      mark.hidden = !cycle.cycle_enabled;
+      mark.textContent = cycle.running ? "抓取中" : "周期";
+    }
+  } catch (e) {
+    const msg = String(e);
+    setStatus($("#sigCopyStatus"), msg, "error");
+    renderSigCopyLeadList([], { err: msg });
+  }
+}
+
+function renderSigCopyLeadList(leads, { loading = false, err = "" } = {}) {
+  const box = $("#sigCopyLeadList");
+  if (!box) return;
+  if (loading) {
+    box.innerHTML = '<p class="muted">加载带单员配置…</p>';
+    return;
+  }
+  const all = (leads || []).filter((l) => l && typeof l === "object");
+  const rows = all.filter((l) => l.enabled !== false);
+  if (!rows.length) {
+    const hint =
+      all.length > 0
+        ? "yaml 中带单员均已禁用（enabled: false）"
+        : err
+          ? `加载失败：${escapeHtml(String(err))}`
+          : '未读到带单员。请确认 <code>config/binance_copy_trading_signals.yaml</code> 含 leads，并已重启 console。';
+    box.innerHTML = `<p class="muted">${hint} <button type="button" class="btn-link" id="btnSigCopyReloadLeads">重新加载</button></p>`;
+    $("#btnSigCopyReloadLeads")?.addEventListener("click", () =>
+      loadSigCopyPanel().catch(() => {})
+    );
+    return;
+  }
+  const prev = new Set(
+    Array.from(document.querySelectorAll("[data-copy-lead-id]"))
+      .filter((el) => el.checked)
+      .map((el) => String(el.getAttribute("data-copy-lead-id") || ""))
+  );
+  const listSig = rows.map((l) => `${l.id}:${l.enabled !== false}`).join("|");
+  if (listSig && listSig === _sigCopyLeadListSig && box.querySelector("[data-copy-lead-id]")) return;
+  _sigCopyLeadListSig = listSig;
+  const useAll = !prev.size;
+  box.innerHTML = rows
+    .map((l) => {
+      const id = String(l.id || "");
+      const on = useAll || prev.has(id);
+      return `<label class="sig-blogger-chip"><input type="checkbox" data-copy-lead-id="${escapeAttr(
+        id
+      )}" ${on ? "checked" : ""} /><span>${escapeHtml(l.name || id)}</span></label>`;
+    })
+    .join("");
+}
+
+function filterCopyCardsBySelectedLeads(items) {
+  const all = document.querySelectorAll("[data-copy-lead-id]");
+  if (!all.length) return Array.isArray(items) ? items : [];
+  const ids = selectedSigCopyLeadIds();
+  if (!ids.length) return [];
+  if (ids.length >= all.length) return Array.isArray(items) ? items : [];
+  const want = new Set(ids.map((x) => String(x)));
+  return (items || []).filter((c) => {
+    const h = String(c.user_handle || "").trim();
+    const lid = h.startsWith("copy-") ? h.slice(5) : "";
+    const fromList = String(c.list_id || "")
+      .split(":")
+      .pop();
+    return (lid && want.has(lid)) || (fromList && want.has(fromList));
+  });
+}
+
+function renderSigCopyTripSummary(summary) {
+  const el = $("#sigCopyTripSummary");
+  if (!el) return;
+  const o = summary?.overall;
+  if (!o || !o.trip_count) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  const rng = summary.range ? ` · 区间 ${summary.range}` : "";
+  el.textContent =
+    `开平配对 ${o.trip_count} 笔 · 胜率 ${o.win_rate_pct}%（${o.wins}胜/${o.losses}负）` +
+    ` · 均 R ${o.avg_actual_r} · 合计净 U(5U) ${o.sum_net_u}${rng}`;
+}
+
+function selectedSigCopyLeadIds() {
+  return Array.from(document.querySelectorAll("[data-copy-lead-id]"))
+    .filter((el) => el.checked)
+    .map((el) => el.getAttribute("data-copy-lead-id"))
+    .filter(Boolean);
+}
+
+async function saveSigCopyConfig() {
+  if (!_sigCopyLeadsCache.length) {
+    await loadSigCopyPanel();
+    if (!_sigCopyLeadsCache.length) {
+      toast("带单员列表未加载，请重启 console 后再保存", "error");
+      return;
+    }
+  }
+  const leads = (_sigCopyLeadsCache || []).map((l) => {
+    const el = document.querySelector(`[data-copy-lead-id="${CSS.escape(String(l.id))}"]`);
+    return {
+      ...l,
+      enabled: el ? el.checked : l.enabled !== false,
+    };
+  });
+  const body = {
+    max_records_per_lead: Number($("#sigCopyMaxRecords")?.value || 50),
+    cycle_cutoff_hours: Number($("#sigCopyCycleCutoffHours")?.value || 24),
+    scroll_rounds: Number($("#sigCopyBfScrollRounds")?.value || 12),
+    backfill_range: $("#sigCopyBfRange")?.value || "last_7d",
+    persist_cards: !!$("#sigCopyPersist")?.checked,
+    push_enabled: !!$("#sigCopyPush")?.checked,
+    cycle_enabled: !!$("#sigCopyCycleEnabled")?.checked,
+    leads,
+  };
+  const data = await api("/api/signals/binance-copy/config", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (!data.success) throw new Error(data.error || "保存失败");
+  _sigCopyLeadsCache = data.config?.leads || leads;
+  toast("币安带单配置已保存", "ok");
+  await loadSigCopyPanel();
+}
+
+async function toggleSigCopyCycle() {
+  const on = !$("#sigCopyCycleEnabled")?.checked;
+  if ($("#sigCopyCycleEnabled")) $("#sigCopyCycleEnabled").checked = on;
+  await api("/api/signals/binance-copy/cycle", {
+    method: "POST",
+    body: JSON.stringify({ enabled: on }),
+  });
+  await loadSigCopyPanel();
+}
+
+function applySigCopyPreviewCards(cards) {
+  if (!Array.isArray(cards) || !cards.length) return false;
+  _sigCopyPreviewCache = cards.slice();
+  _sigCardsCache = dedupSigCards(cards);
+  _sigCardsPage = 1;
+  const box = $("#sigCards");
+  if (box && !_sigCardsCache.length) {
+    box.innerHTML = '<p class="muted">预览为空</p>';
+  }
+  renderSigCardsView();
+  renderSigCardsPager(_sigCardsCache.length, _sigCardsPage);
+  return true;
+}
+
+async function runSigCopyCrawl(opts = {}) {
+  const realtime = !!opts.realtime;
+  const statusEl = realtime ? $("#sigCopyStatus") : $("#sigCopyBfStatus");
+  const pre = realtime ? $("#sigCopyRunLog") : $("#sigCopyBfRunLog");
+  const ids = selectedSigCopyLeadIds();
+  if (!ids.length) {
+    toast("请至少勾选一个带单员", "error");
+    return;
+  }
+  if (pre) {
+    pre.hidden = false;
+    pre.textContent = "";
+  }
+  setStatus(statusEl, "提交抓取…");
+  _sigCopyPreviewCache = [];
+  const persistOpt = {
+    persist_cards: !!$("#sigCopyPersist")?.checked,
+    push_enabled: !!$("#sigCopyPush")?.checked,
+  };
+  try {
+    const start = await api("/api/signals/binance-copy/run", {
+      method: "POST",
+      body: JSON.stringify(
+        realtime
+          ? {
+              lead_ids: ids,
+              realtime_incremental: true,
+              cutoff_hours: Number($("#sigCopyCycleCutoffHours")?.value || 24),
+              max_records_per_lead: Number($("#sigCopyMaxRecords")?.value || 50),
+              debugger_url: publishDebuggerUrl(),
+              ...persistOpt,
+            }
+          : {
+              lead_ids: ids,
+              backfill_range: $("#sigCopyBfRange")?.value || "last_7d",
+              scroll_rounds: Number($("#sigCopyBfScrollRounds")?.value || 12),
+              max_records_per_lead: Number($("#sigCopyMaxRecords")?.value || 50),
+              debugger_url: publishDebuggerUrl(),
+              ...persistOpt,
+            }
+      ),
+    });
+    if (!start.success || !start.job_id) {
+      setStatus(statusEl, start.error || "启动失败", "error");
+      return;
+    }
+  const jobId = start.job_id;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const data = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      if (isJobPollGone(data)) break;
+      const job = data.job || {};
+      if (pre && job.logs?.length) {
+        pre.textContent = job.logs.join("\n");
+        pre.scrollTop = pre.scrollHeight;
+      }
+      setStatus(statusEl, job.message || job.status || "…");
+      if (["done", "error", "cancelled"].includes(job.status)) {
+        setStatus(
+          statusEl,
+          job.result?.message || job.message || (job.status === "done" ? "完成" : "失败"),
+          job.status === "done" ? "ok" : "error"
+        );
+        await loadSigCopyPanel();
+        const previewed = applySigCopyPreviewCards(job.result?.cards || []);
+        if (
+          (state.sigMode === "copy" || state.sigMode === "copy_bf") &&
+          (job.result?.persisted || !previewed)
+        ) {
+          await loadSignalCards();
+        }
+        break;
+      }
+    }
+  } catch (e) {
+    setStatus(statusEl, String(e), "error");
+  }
 }
 
 let _sigBsProfilesCache = [];
@@ -7631,6 +7936,10 @@ function effectiveSigCardsFilter(filter) {
   if (r) return base;
   if (state.sigMode === "binance") {
     base.range = normalizeSigBackfillRange(getSigBsBackfillRange());
+    return base;
+  }
+  if (state.sigMode === "copy_bf") {
+    base.range = normalizeSigBackfillRange($("#sigCopyBfRange")?.value || "last_7d");
     return base;
   }
   if (state.sigMode === "list") {
@@ -7706,14 +8015,21 @@ function sigBinanceFilterProfileItems(profiles) {
 
 function filterBinancePosts(posts, filter, { onlyTrade = false } = {}) {
   let rows = Array.isArray(posts) ? posts.slice() : [];
-  const handle = String(filter?.handle || "")
-    .trim()
-    .toLowerCase();
-  if (handle) {
+  const handles = (
+    Array.isArray(filter?.handles) && filter.handles.length
+      ? filter.handles
+      : filter?.handle
+        ? [filter.handle]
+        : []
+  )
+    .map((h) => String(h || "").trim().toLowerCase())
+    .filter(Boolean);
+  if (handles.length) {
+    const allow = new Set(handles);
     rows = rows.filter((p) => {
       const id = String(p.profile_id || p.author_slug || "").toLowerCase();
       const name = String(p.profile_name || "").toLowerCase();
-      return id === handle || name === handle;
+      return allow.has(id) || allow.has(name);
     });
   }
   if (onlyTrade) {
@@ -8586,8 +8902,10 @@ function sigSourceLabel(c) {
   if (modes.includes("user_backfill")) labels.push("博主");
   if (modes.includes("value_return")) labels.push("价值");
   if (modes.includes("binance_square")) labels.push("广场");
+  if (modes.includes("binance_copy_trading")) labels.push("带单");
   if (modes.includes("binance_backfill")) labels.push("回溯");
   if (!labels.length && c.source_mode === "binance_square") labels.push("广场");
+  if (!labels.length && c.source_mode === "binance_copy_trading") labels.push("带单");
   if (!labels.length && c.list_id && String(c.list_id).startsWith("user:")) labels.push("博主");
   if (!labels.length && c.source_mode === "value_return") labels.push("价值");
   if (!labels.length && c.list_id) labels.push("列表");
@@ -9782,18 +10100,27 @@ function updateSigCardsFiltersBarVisibility() {
   if (!bar) return;
   const listMode = state.sigMode === "list";
   const bsMode = state.sigMode === "binance";
-  const show = listMode || bsMode;
+  const copyMode = state.sigMode === "copy" || state.sigMode === "copy_bf";
+  const copyBlock = $("#sigCardsFilterCopyBlock");
+  const show = listMode || bsMode || copyMode;
   bar.hidden = !show;
   if (kolBlock) kolBlock.hidden = !listMode;
   if (bsBlock) bsBlock.hidden = !bsMode;
+  if (copyBlock) copyBlock.hidden = !copyMode;
   if (badge) {
     if (listMode) {
       const v = state.sigCardsView === "realtime" ? "实时" : "历史";
-      badge.textContent = `列表信号 · ${v}`;
+      badge.textContent = `推特信号 · ${v}`;
     } else if (bsMode) {
       const v = state.sigBsFeedView === "realtime" ? "实时" : "历史回溯";
-      badge.textContent = `币安广场 · ${v}`;
+      badge.textContent = `币安信号 · ${v}`;
+    } else if (copyMode) {
+      badge.textContent = state.sigMode === "copy" ? "币安带单 · 实时" : "币安带单 · 回溯";
     } else badge.textContent = "";
+  }
+  if (copyMode) {
+    if (_sigCopyLeadsCache.length) renderSigCopyLeadList(_sigCopyLeadsCache);
+    else loadSigCopyPanel().catch(() => {});
   }
   if (bsMode) {
     syncBinanceCardsTimeFilterUi();
@@ -10625,6 +10952,112 @@ let _sigCardsCache = [];
 const SIG_CARDS_PAGE_SIZE = 20;
 let _sigCardsPage = 1;
 
+function collapseCopySettledRoundCards(items) {
+  const list = Array.isArray(items) ? items : [];
+  const byId = new Map();
+  for (const c of list) {
+    const tid = String(c?.tweet_id || "").trim();
+    if (tid) byId.set(tid, c);
+  }
+  const hide = new Set();
+  const out = [];
+  for (const c of list) {
+    const sm =
+      c?.source_mode === "binance_copy_trading" ||
+      (Array.isArray(c?.source_modes) && c.source_modes.includes("binance_copy_trading"));
+    if (!sm) {
+      out.push(c);
+      continue;
+    }
+    const tid = String(c.tweet_id || "").trim();
+    const st = c.signal?.copy_settlement;
+    if (st?.status === "settled" && st?.role === "open") {
+      hide.add(tid);
+      continue;
+    }
+    if (st?.status === "settled" && st?.role === "close") {
+      const oid = String(st.open_content_id || "").trim();
+      if (oid) hide.add(oid);
+    }
+    if (hide.has(tid)) continue;
+    out.push(c);
+  }
+  return out;
+}
+
+/** 带单卡片正文：只保留简报，去掉重复行与路径明细拼接 */
+function copyCardSummaryText(c) {
+  const sig = c?.signal || {};
+  let raw = String(sig.summary || c?.text || "").trim();
+  const pathSummary = String(sig.path_summary || "").trim();
+  if (pathSummary && raw.includes(pathSummary)) {
+    raw = raw.replace(pathSummary, "").replace(/\n{2,}/g, "\n").trim();
+  }
+  const lines = raw.split("\n");
+  const seen = new Set();
+  const out = [];
+  for (const line of lines) {
+    const k = line.trim();
+    if (!k) continue;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(line);
+  }
+  return out.join("\n").trim();
+}
+
+function renderCopySettlementBanner(sig) {
+  const st = sig?.copy_settlement;
+  if (!st || typeof st !== "object") return "";
+  const legs = sig?.copy_round_legs;
+  const sym =
+    String(st.symbol || legs?.symbol || "").trim() ||
+    String((sig.coins || [])[0] || "").trim() ||
+    String(sig.symbol_pair || "—");
+  if (st.status === "open") {
+    return `<div class="sig-copy-settlement is-open" role="status">
+      <span class="sig-copy-settlement-sym">${escapeHtml(sym)}</span>
+      <span>开仓未平</span>
+      <span class="sig-copy-settlement-tag">待结算</span>
+    </div>`;
+  }
+  if (st.status !== "settled") return "";
+  const pct = Number(st.pnl_pct ?? legs?.pnl_pct);
+  const hasPct = Number.isFinite(pct);
+  const pctStr = hasPct ? `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%` : "—";
+  const win = hasPct && pct > 0.01;
+  const loss = hasPct && pct < -0.01;
+  const cls = win ? "is-win" : loss ? "is-loss" : "";
+  const r =
+    st.actual_r != null && st.actual_r !== ""
+      ? `${st.actual_r}R`
+      : legs?.actual_r != null
+        ? `${legs.actual_r}R`
+        : "";
+  const isRound = st.role === "round" || !!legs;
+  const times =
+    (legs?.open_time || st.open_time) && (legs?.close_time || st.close_time)
+      ? `<span class="sig-copy-settlement-tag" title="开→平时间">${escapeHtml(
+          String(legs?.open_time || st.open_time)
+        )} → ${escapeHtml(String(legs?.close_time || st.close_time))}</span>`
+      : "";
+  const prices =
+    legs?.open_entry_px != null && legs?.close_exit_px != null
+      ? `<span class="sig-copy-settlement-tag" title="开/平价">${escapeHtml(
+          String(legs.open_entry_px)
+        )} → ${escapeHtml(String(legs.close_exit_px))}</span>`
+      : "";
+  return `<div class="sig-copy-settlement is-settled ${cls}" role="status">
+    <span class="sig-copy-settlement-sym">${escapeHtml(sym)}</span>
+    <span>${isRound ? "完整回合" : "开→平"}</span>
+    <span class="sig-copy-settlement-pnl" title="该笔价差盈亏率">盈亏 ${escapeHtml(pctStr)}</span>
+    ${r ? `<span class="muted" title="1%风险 R 单位">路径 ${escapeHtml(r)}</span>` : ""}
+    <span class="sig-copy-settlement-tag">已结算</span>
+    ${prices}
+    ${times}
+  </div>`;
+}
+
 function renderSigCardItem(c) {
   const isValue = state.sigMode === "value" || c.source_mode === "value_return";
   const sig = c.signal || {};
@@ -10646,6 +11079,9 @@ function renderSigCardItem(c) {
   }
   if (sig.leverage) {
     levels.push(`<div><b>杠杆</b>${escapeHtml(String(sig.leverage))}</div>`);
+  }
+  if (sig.notional_usdt) {
+    levels.push(`<div><b>开单价值</b>${escapeHtml(String(sig.notional_usdt))} USDT</div>`);
   }
   if (sig.timeframe) {
     levels.push(`<div><b>周期</b>${escapeHtml(String(sig.timeframe))}</div>`);
@@ -10669,7 +11105,14 @@ function renderSigCardItem(c) {
     ? `<span class="sig-channel-id" title="Cards channelId">#${escapeHtml(String(chMap.channelId))}</span>`
     : "";
   const timeLabel = formatSigCardTime(c);
-  const summaryText = stripSigTimePrefix(sig.summary || c.text || "");
+  const isCopyCard =
+    c.source_mode === "binance_copy_trading" ||
+    (Array.isArray(c.source_modes) && c.source_modes.includes("binance_copy_trading"));
+  const copySettlementBanner = isCopyCard ? renderCopySettlementBanner(sig) : "";
+  const pathSummary = isCopyCard ? String(sig.path_summary || "").trim() : "";
+  const summaryText = isCopyCard
+    ? copyCardSummaryText(c)
+    : stripSigTimePrefix(sig.summary || c.text || "");
   const sourceTag = sigSourceLabel(c);
   const tid = escapeAttr(String(c.tweet_id || ""));
   const ev = c.value_eval && typeof c.value_eval === "object" ? c.value_eval : {};
@@ -10730,9 +11173,19 @@ function renderSigCardItem(c) {
       ${channelMeta}
       <span class="sig-time" title="发帖时间">${escapeHtml(timeLabel)}</span>
     </div>
-    <p class="sig-summary">${escapeHtml(summaryText).slice(0, 240)}</p>
+    ${copySettlementBanner}
+    <p class="sig-summary${isCopyCard ? " sig-copy-blurb" : ""}"${
+      isCopyCard ? ' style="white-space:pre-line;line-height:1.55"' : ""
+    }>${isCopyCard ? escapeHtml(summaryText) : escapeHtml(summaryText).slice(0, 240)}</p>
     ${valueMeta}
-    ${!isValue && levels.length ? `<div class="sig-levels">${levels.join("")}</div>` : ""}
+    ${
+      isCopyCard && pathSummary
+        ? `<details class="sig-copy-path"><summary class="muted" style="cursor:pointer;font-size:.78rem">路径统计（R / MAE / 净 U）</summary><p class="sig-copy-path-body" style="white-space:pre-line;margin:.35rem 0 0;font-size:.8rem">${escapeHtml(
+            pathSummary
+          )}</p></details>`
+        : ""
+    }
+    ${!isValue && !isCopyCard && levels.length ? `<div class="sig-levels">${levels.join("")}</div>` : ""}
     ${!isValue && sig.image_notes ? `<p class="muted" style="margin:0;font-size:.74rem">图注：${escapeHtml(String(sig.image_notes).slice(0, 160))}</p>` : ""}
     ${imgs ? `<div class="sig-imgs">${imgs}</div>` : ""}
     ${
@@ -10740,7 +11193,13 @@ function renderSigCardItem(c) {
         ? `<div class="sig-imgs"><video src="${escapeAttr(String(c.video_url))}" controls preload="metadata" playsinline style="max-width:100%;border-radius:8px"></video></div>`
         : ""
     }
-    <pre class="sig-text">${escapeHtml(stripSigTimePrefix(c.text || ""))}</pre>
+    ${
+      isCopyCard && (c.raw_text || "")
+        ? `<details class="sig-copy-raw"><summary class="muted" style="cursor:pointer;font-size:.78rem">原始带单记录</summary><pre class="sig-text">${escapeHtml(
+            stripSigTimePrefix(c.raw_text || "")
+          )}</pre></details>`
+        : `<pre class="sig-text">${escapeHtml(stripSigTimePrefix(c.text || ""))}</pre>`
+    }
     <div class="sig-card-foot">
       <a href="${escapeAttr(c.url || "#")}" target="_blank" rel="noopener">${c.source_mode === "binance_square" && c.replay_url ? "Square 原帖" : "原帖"}</a>
       ${
@@ -10880,6 +11339,44 @@ async function saveSigCardEdit(e) {
 async function loadSignalCards() {
   const box = $("#sigCards");
   if (!box) return;
+  if (state.sigMode === "copy" || state.sigMode === "copy_bf") {
+    const onlyTrade = !!$("#sigFilterTrade")?.checked;
+    let url = `/api/signals/cards?limit=500&merge=1&source_mode=binance_copy_trading`;
+    // 平仓卡 direction 曾判为非交易，开平配对需全量；默认不传 trade=1
+    if (onlyTrade && state.sigMode !== "copy_bf") url += "&trade=1";
+    const filter = effectiveSigCardsFilter(collectSigCardsFilter());
+    if (state.sigMode === "copy") {
+      const h = Math.max(1, Number($("#sigCopyCycleCutoffHours")?.value || 24) || 24);
+      const fromIso = new Date(Date.now() - h * 3600 * 1000).toISOString();
+      url += `&from=${encodeURIComponent(fromIso)}`;
+    } else {
+      const fr = normalizeSigBackfillRange(
+        filter.range || $("#sigFilterRange")?.value || $("#sigCopyBfRange")?.value || "last_7d"
+      );
+      url += `&range=${encodeURIComponent(fr)}`;
+    }
+    try {
+      const data = await api(url);
+      let items = data.items || [];
+      if (_sigCopyPreviewCache.length) {
+        items = dedupSigCards([..._sigCopyPreviewCache, ...items]);
+      }
+      items = filterCopyCardsBySelectedLeads(items);
+      items = collapseCopySettledRoundCards(items);
+      _sigCardsCache = items;
+      _sigCardsPage = 1;
+      renderSigCardsView();
+      if (!_sigCardsCache.length) {
+        box.innerHTML =
+          '<p class="muted">暂无带单卡片。请点「立即抓取」预览列表；确认后再勾选入库。</p>';
+        renderSigCardsPager(0, 1);
+      }
+    } catch (e) {
+      box.innerHTML = `<p class="muted">加载失败：${escapeHtml(String(e))}</p>`;
+      renderSigCardsPager(0, 1);
+    }
+    return;
+  }
   if (state.sigMode === "binance") {
     const filter = collectSigCardsFilter();
     const onlyTrade = !!$("#sigFilterTrade")?.checked;
@@ -11180,6 +11677,8 @@ function sigFilterKolSavedHandles(local) {
   return null;
 }
 
+let _sigFilterKolListSig = "";
+
 function fillSigFilterKolList(items) {
   const box = $("#sigFilterKolList");
   if (!box) return;
@@ -11195,12 +11694,18 @@ function fillSigFilterKolList(items) {
   const useSavedExplicit = hasSaved && !currently.size;
   const rows = Array.isArray(items) ? items : [];
   const seen = new Set();
-  const chips = [];
+  const chipMeta = [];
   for (const b of rows) {
     const id = String(b.id || b.handle || "").toLowerCase();
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const name = String(b.name || b.channelName || id);
+    chipMeta.push({ id, name: String(b.name || b.channelName || id) });
+  }
+  const listSig = chipMeta.map((c) => c.id).join("|");
+  if (listSig && listSig === _sigFilterKolListSig) return;
+  _sigFilterKolListSig = listSig;
+  const chips = [];
+  for (const { id, name } of chipMeta) {
     const on = useSavedExplicit ? prevChecked.has(id) : useSel.has(id);
     chips.push(`<label class="sig-blogger-chip">
         <input type="checkbox" data-kol-filter="${escapeAttr(id)}" ${on ? "checked" : ""} />

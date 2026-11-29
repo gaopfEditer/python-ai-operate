@@ -2792,14 +2792,22 @@ def handle_api(
                 sys.path.insert(0, str(PROJECT_ROOT))
             from public.index import publish_content_with_retry
 
+            from console.publish_api import build_publish_content
+
+            pay = {
+                "title": title,
+                "content": content,
+                **dict(body or {}),
+            }
             result = publish_content_with_retry(
-                content={"title": title, "content": content},
+                content=build_publish_content(pay),
                 platform_ids=platforms,
                 tags=tags,
                 use_cdp=use_cdp,
                 debugger_url=debugger_url or None,
                 media_paths=media_paths,
                 submit=submit,
+                job_id=str(body.get("job_id") or body.get("jobId") or ""),
             )
             result["media_paths"] = media_paths
             return _json_bytes(result)
@@ -3813,6 +3821,31 @@ def handle_api(
                 for c in items
                 if str(c.get("realtime_session_id") or "") == session_id
             ]
+        if source_mode == "binance_copy_trading":
+            from signals.binance_copy_trading.settlement import enrich_copy_cards_with_settlement
+
+            pair_pool = [
+                enrich_card_channel(c, cfg_ch)
+                for c in list_cards(
+                    list_id=lid,
+                    user_handle=handles_list[0] if len(handles_list) == 1 else "",
+                    user_handles=handles_list if len(handles_list) > 1 else None,
+                    only_trade=False,
+                    limit=max(limit, 2000),
+                    days=days,
+                    from_raw=str(from_raw or ""),
+                    to_raw=str(to_raw or ""),
+                    backfill_range=str(range_raw or ""),
+                    merge_sources=merge_sources,
+                    source_mode=source_mode,
+                    min_score=min_score,
+                    recommended_only=recommended_only,
+                )
+            ]
+            from signals.binance_copy_trading.settlement import collapse_copy_settled_round_cards
+
+            items = enrich_copy_cards_with_settlement(items, pairing_pool=pair_pool)
+            items = collapse_copy_settled_round_cards(items, lookup_pool=pair_pool)
         st = load_state()
         return _json_bytes(
             {
@@ -4471,6 +4504,158 @@ def handle_api(
 
         _set_job(job_id, status="queued", type="binance_square_signals", message="排队中…")
         threading.Thread(target=_worker_bs, daemon=True, name=f"bs-square-{job_id[:8]}").start()
+        return _json_bytes({"success": True, "job_id": job_id})
+
+    if path == "/api/signals/binance-copy/config" and method == "GET":
+        from signals.binance_copy_trading.cycle_watcher import status as bct_cycle_status
+        from signals.binance_copy_trading.stats import summary_from_state
+        from signals.binance_copy_trading.store import load_config, load_state
+
+        st = load_state()
+        return _json_bytes(
+            {
+                "success": True,
+                "config": load_config(),
+                "state": st,
+                "round_trip_summary": summary_from_state(st),
+                "cycle": bct_cycle_status(),
+            }
+        )
+
+    if path == "/api/signals/binance-copy/config" and method == "POST":
+        from signals.binance_copy_trading.cycle_watcher import (
+            set_cycle as set_bct_cycle,
+            start_cycle_watcher as start_bct_cycle,
+            status as bct_cycle_status,
+        )
+        from signals.binance_copy_trading.store import load_config, save_config
+
+        cfg = load_config()
+        for key in (
+            "backfill_range",
+            "max_records_per_lead",
+            "scroll_rounds",
+            "cycle_cutoff_hours",
+            "persist_cards",
+            "push_enabled",
+            "debugger_url",
+        ):
+            if key in body:
+                cfg[key] = body[key]
+        if "cycle_enabled" in body:
+            cfg["cycle_enabled"] = bool(body["cycle_enabled"])
+        leads = body.get("leads")
+        if isinstance(leads, list) and leads:
+            cfg["leads"] = leads
+        saved = save_config(cfg)
+        if "cycle_enabled" in body:
+            set_bct_cycle(bool(saved.get("cycle_enabled")))
+        elif saved.get("cycle_enabled"):
+            start_bct_cycle(force=True)
+        return _json_bytes(
+            {"success": True, "config": saved, "cycle": bct_cycle_status()}
+        )
+
+    if path == "/api/signals/binance-copy/cycle" and method == "GET":
+        from signals.binance_copy_trading.cycle_watcher import status as bct_cycle_status
+
+        return _json_bytes({"success": True, "cycle": bct_cycle_status()})
+
+    if path == "/api/signals/binance-copy/cycle" and method == "POST":
+        from signals.binance_copy_trading.cycle_watcher import (
+            set_cycle as set_bct_cycle,
+            status as bct_cycle_status,
+        )
+
+        enabled = bool(body.get("enabled", body.get("cycle_enabled", False)))
+        st = set_bct_cycle(enabled)
+        return _json_bytes({"success": True, "cycle": st or bct_cycle_status()})
+
+    if path == "/api/signals/binance-copy/run" and method == "POST":
+        job_id = uuid.uuid4().hex[:12]
+
+        from signals.control import RunControl, register, unregister
+
+        ctl = register(job_id, RunControl(job_id))
+        log_buf: List[str] = []
+
+        def _progress_bct(msg: str) -> None:
+            text = str(msg or "")[:800]
+            log_buf.append(text)
+            if len(log_buf) > 400:
+                del log_buf[:120]
+            st = ctl.status()
+            _set_job(
+                job_id,
+                status="paused" if st == "paused" else "running",
+                message=text[:280],
+                logs=list(log_buf[-160:]),
+                control_status=st,
+            )
+
+        def _worker_bct() -> None:
+            try:
+                from signals.binance_copy_trading.crawl import run_copy_trading_fetch
+
+                _set_job(
+                    job_id,
+                    status="running",
+                    type="binance_copy_trading",
+                    message="币安带单抓取开始…",
+                    logs=[],
+                    control_status="running",
+                    started_at=datetime.now().isoformat(timespec="seconds"),
+                )
+                lead_ids = body.get("lead_ids") or body.get("leads")
+                if isinstance(lead_ids, str):
+                    lead_ids = [
+                        x.strip() for x in lead_ids.replace(",", " ").split() if x.strip()
+                    ]
+                if lead_ids is not None and not isinstance(lead_ids, list):
+                    lead_ids = None
+                rt_inc = body.get("realtime_incremental")
+                if rt_inc is None:
+                    rt_inc = body.get("realtime")
+                realtime_incremental = bool(rt_inc)
+                result = run_copy_trading_fetch(
+                    lead_ids=lead_ids if isinstance(lead_ids, list) else None,
+                    debugger_url=str(body.get("debugger_url") or "").strip() or None,
+                    backfill_range=body.get("backfill_range") or body.get("range"),
+                    cutoff_hours=body.get("cutoff_hours"),
+                    max_records_per_lead=body.get("max_records_per_lead"),
+                    scroll_rounds=body.get("scroll_rounds"),
+                    persist_cards=body.get("persist_cards"),
+                    push_cards=body.get("push_enabled"),
+                    progress=_progress_bct,
+                    control=ctl,
+                    realtime_incremental=realtime_incremental,
+                )
+                ok = bool(result.get("success"))
+                _set_job(
+                    job_id,
+                    status="done" if ok else "error",
+                    message=result.get("message") or result.get("error") or ("完成" if ok else "失败"),
+                    result=result,
+                    logs=list(log_buf[-200:]),
+                    control_status=ctl.status(),
+                    finished_at=datetime.now().isoformat(timespec="seconds"),
+                )
+            except Exception as e:
+                _set_job(
+                    job_id,
+                    status="error",
+                    message=str(e),
+                    logs=list(log_buf[-200:]),
+                    control_status=ctl.status(),
+                    finished_at=datetime.now().isoformat(timespec="seconds"),
+                )
+            finally:
+                unregister(job_id)
+
+        _set_job(job_id, status="queued", type="binance_copy_trading", message="排队中…")
+        threading.Thread(
+            target=_worker_bct, daemon=True, name=f"bct-{job_id[:8]}"
+        ).start()
         return _json_bytes({"success": True, "job_id": job_id})
 
     if path == "/api/signals/user/run" and method == "POST":
@@ -5203,6 +5388,19 @@ def run_server(host: str = "127.0.0.1", port: int = 8787, open_browser: bool = F
             start_bs_cycle(force=True)
     except Exception as e:
         safe_print(f" 币安 Square 周期抓取初始化跳过: {e}")
+    bct_cycle_on = False
+    try:
+        from signals.binance_copy_trading.cycle_watcher import (
+            start_cycle_watcher as start_bct_cycle,
+        )
+        from signals.binance_copy_trading.store import load_config as _bct_cfg
+
+        _ct = _bct_cfg() or {}
+        bct_cycle_on = bool(_ct.get("cycle_enabled"))
+        if bct_cycle_on:
+            start_bct_cycle(force=True)
+    except Exception as e:
+        safe_print(f" 币安带单周期抓取初始化跳过: {e}")
     kol_rt_on = False
     try:
         from signals.kol_realtime_watcher import start_kol_realtime_watcher
@@ -5248,6 +5446,8 @@ def run_server(host: str = "127.0.0.1", port: int = 8787, open_browser: bool = F
         safe_print(" 列表信号: 周期抓取已开启（5–15 分钟随机间隔，首次最多 8h）")
     if bs_cycle_on:
         safe_print(" 币安 Square: 周期抓取已开启（5–15 分钟随机间隔）")
+    if bct_cycle_on:
+        safe_print(" 币安带单: 周期抓取已开启（5–15 分钟随机间隔）")
     if kol_rt_on:
         safe_print(" KOL 实时: 周期抓取已开启（列表信号 Tab 配置间隔）")
     if live_watch_sched:

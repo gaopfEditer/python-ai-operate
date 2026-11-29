@@ -197,7 +197,8 @@ def pull_x_session_from_cdp(debugger_url: str) -> Tuple[Optional[Dict[str, Any]]
 
     captured_q, cap_bearer, cap_hint = ensure_graphql_query_ids_from_cdp(
         debugger_url,
-        ("ListLatestTweetsTimeline", "UserTweets", "UserByScreenName"),
+        # UserByScreenName 在登录页 CDP 上难捕获且易阻塞；按需在 ensure_x_graphql / HTTP 回退里解析
+        ("ListLatestTweetsTimeline", "UserTweets"),
         navigate_urls=("https://x.com/home",),
     )
     qids = merge_captured_query_ids(captured_q)

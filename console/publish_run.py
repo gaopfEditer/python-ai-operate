@@ -108,8 +108,10 @@ def _publish_one(
             "error": "发布锁等待超时（上一任务可能仍在浏览器中操作），请稍后重试",
         }
     try:
+        from console.publish_api import build_publish_content
+
         result = publish_content(
-            content={"title": base.get("title") or "", "content": base.get("content") or ""},
+            content=build_publish_content(base),
             platform_ids=[pid],
             tags=base.get("tags") or None,
             use_cdp=bool(base.get("use_cdp", True)),
@@ -172,6 +174,22 @@ def _run_worker(
         "submit": submit,
         "job_id": job_id,
     }
+    from signals.trade_signal_publish import publish_payload_signal_fields
+    from public import publish_log
+
+    sig = publish_payload_signal_fields({**body, **base}, job_id=job_id)
+    for k, v in sig.items():
+        if v in (None, ""):
+            continue
+        base[k] = v
+    publish_log.set_trace_context(
+        job_id=job_id,
+        channel=str(sig.get("channel") or ""),
+        symbol=str(sig.get("symbol") or ""),
+        direction=str(sig.get("direction") or ""),
+        card_id=str(sig.get("cardId") or sig.get("card_id") or ""),
+        card_opened_at=str(sig.get("cardOpenedAt") or sig.get("card_opened_at") or ""),
+    )
     from console.publish_context import bind_run_control, clear_run_control
 
     ctl = register(job_id, RunControl(job_id))

@@ -346,6 +346,10 @@ def build_cards_payload(
         else:
             coins.append(s.upper())
     symbol = coins[0] if coins else ""
+    if str(card.get("list_id") or "").startswith("binance:copy"):
+        pair = str(sig.get("symbol_pair") or "").strip()
+        if pair:
+            symbol = pair
     entries = [str(x) for x in (sig.get("entries") or []) if x]
     targets = [str(x) for x in (sig.get("take_profits") or []) if x]
     stop = str(sig.get("stop_loss") or "")
@@ -798,13 +802,34 @@ def resolve_binance_square_channel(card: Dict[str, Any]) -> Dict[str, str]:
     name = str(existing.get("channelName") or "").strip()
     if name in ("", "未映射", "未映射推特源"):
         name = ""
-    for prof in load_config().get("profiles") or []:
-        if not isinstance(prof, dict):
-            continue
-        pid = str(prof.get("id") or "").strip().lower()
-        if pid and slug and pid == slug:
-            name = str(prof.get("name") or prof.get("id") or slug).strip()
-            break
+    if lid.startswith("binance:copy:"):
+        lead_id = lid.split(":", 2)[-1].strip().lower()
+        if lead_id:
+            from signals.binance_copy_trading.store import load_config as load_copy_cfg
+
+            for lead in load_copy_cfg().get("leads") or []:
+                if not isinstance(lead, dict):
+                    continue
+                if str(lead.get("id") or "").strip().lower() == lead_id:
+                    name = str(lead.get("name") or lead.get("kolName") or lead_id).strip()
+                    break
+    if not name and slug.startswith("copy-"):
+        lead_id = slug[5:].strip().lower()
+        if lead_id:
+            from signals.binance_copy_trading.store import load_config as load_copy_cfg
+
+            for lead in load_copy_cfg().get("leads") or []:
+                if str(lead.get("id") or "").strip().lower() == lead_id:
+                    name = str(lead.get("name") or lead_id).strip()
+                    break
+    if not name:
+        for prof in load_config().get("profiles") or []:
+            if not isinstance(prof, dict):
+                continue
+            pid = str(prof.get("id") or "").strip().lower()
+            if pid and slug and pid == slug:
+                name = str(prof.get("name") or prof.get("id") or slug).strip()
+                break
     if not name:
         name = slug or "Square"
     return {

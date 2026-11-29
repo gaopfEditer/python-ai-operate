@@ -269,6 +269,52 @@ def _list_platforms() -> List[Dict[str, Any]]:
         return fallback
 
 
+PUBLISH_SIGNAL_CONTENT_KEYS = (
+    "channel",
+    "channelName",
+    "channel_name",
+    "symbol",
+    "direction",
+    "cardId",
+    "card_id",
+    "cardOpenedAt",
+    "card_opened_at",
+    "openedAt",
+    "signalAt",
+    "job_id",
+)
+
+
+def build_publish_content(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """标题/正文 + 信号卡片元数据，供 publish_content 与 publish_log 使用。"""
+    from signals.trade_signal_publish import publish_payload_signal_fields
+
+    merged = dict(payload or {})
+    extra = publish_payload_signal_fields(merged, job_id=str(merged.get("job_id") or ""))
+    for k, v in extra.items():
+        if v in (None, ""):
+            continue
+        if k == "channelName":
+            merged.setdefault("channel", v)
+            merged.setdefault("channelName", v)
+        elif k in ("card_id", "card_opened_at"):
+            merged.setdefault("cardId", merged.get("cardId") or v)
+            merged.setdefault("card_id", merged.get("card_id") or v)
+            merged.setdefault("cardOpenedAt", merged.get("cardOpenedAt") or v)
+            merged.setdefault("card_opened_at", merged.get("card_opened_at") or v)
+        else:
+            merged.setdefault(k, v)
+    content: Dict[str, Any] = {
+        "title": str(merged.get("title") or ""),
+        "content": str(merged.get("content") or merged.get("text") or ""),
+    }
+    for key in PUBLISH_SIGNAL_CONTENT_KEYS:
+        val = merged.get(key)
+        if val not in (None, ""):
+            content[key] = val
+    return content
+
+
 def _run_publish(payload: Dict[str, Any]) -> Dict[str, Any]:
     import time
 
@@ -288,23 +334,7 @@ def _run_publish(payload: Dict[str, Any]) -> Dict[str, Any]:
         }
     t0 = time.perf_counter()
     try:
-        content = {"title": payload["title"], "content": payload["content"]}
-        for key in (
-            "channel",
-            "channelName",
-            "channel_name",
-            "symbol",
-            "direction",
-            "cardId",
-            "card_id",
-            "cardOpenedAt",
-            "card_opened_at",
-            "openedAt",
-            "signalAt",
-        ):
-            val = payload.get(key)
-            if val not in (None, ""):
-                content[key] = val
+        content = build_publish_content(payload)
         result = publish_content_with_retry(
             content=content,
             platform_ids=payload["platforms"] or None,
@@ -503,6 +533,10 @@ def handle(
             "media_paths": list(draft.get("media_paths") or []),
             "draft_id": draft_id,
         }
+        from signals.trade_signal_publish import publish_payload_signal_fields
+
+        payload.update(publish_payload_signal_fields(body))
+        payload.update(publish_payload_signal_fields(draft))
         if not payload["content"] and not payload["media_paths"]:
             return _json_bytes({"success": False, "error": "草稿无正文与图片"}, 400)
         if async_mode:
@@ -570,6 +604,9 @@ def handle(
         "media_paths": media_paths,
         "draft_id": draft_id,
     }
+    from signals.trade_signal_publish import publish_payload_signal_fields
+
+    payload.update(publish_payload_signal_fields(body))
     if async_mode:
         b, st, ct = _start_job(payload)
         if draft_id and st == 200:

@@ -1,0 +1,110 @@
+# coding=utf-8
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional
+from uuid import uuid4
+
+from signals.binance_copy_trading.parse import format_copy_trade_blurb
+from signals.binance_copy_trading.store import record_publish_dt
+from signals.fetch_source import FETCH_CDP, fetch_source_for_item
+from signals.labels import is_trade_signal
+
+ProgressCb = Optional[Callable[[str], None]]
+COPY_LIST_ROOT = "binance:copy"
+
+
+def _log(cb: ProgressCb, msg: str) -> None:
+    if cb:
+        cb(msg)
+
+
+def record_to_card(record: Dict[str, Any]) -> Dict[str, Any]:
+    lead_id = str(record.get("lead_id") or "").strip()
+    name = str(record.get("kol_name") or lead_id or "带单").strip()
+    cid = str(record.get("content_id") or "").strip()
+    raw_body = str(record.get("raw_body") or record.get("body") or "").strip()
+    action = str(record.get("action_type") or "").strip()
+    blurb = str(record.get("display_blurb") or "").strip() or format_copy_trade_blurb(record)
+    text = blurb
+    raw_text = f"{action} {raw_body}".strip() if action else raw_body
+    url = str(record.get("url") or "").strip()
+    time_label = str(record.get("time_label") or "").strip()
+    dt = record_publish_dt(record)
+    created = (
+        dt.astimezone().isoformat(timespec="seconds")
+        if dt
+        else str(record.get("published_iso") or "")
+    )
+    now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    slug = f"copy-{lead_id}" if lead_id else "copy"
+    card = {
+        "id": f"bct_{cid}" if cid else f"bct_{uuid4().hex[:10]}",
+        "list_id": f"binance:copy:{lead_id}" if lead_id else COPY_LIST_ROOT,
+        "user_handle": slug,
+        "tweet_id": cid,
+        "url": url,
+        "author": name,
+        "text": text,
+        "created_at": created,
+        "time_label": time_label,
+        "display_time": time_label or (created[:19] if created else ""),
+        "images": [],
+        "signal": record.get("signal") if isinstance(record.get("signal"), dict) else {},
+        "raw_text": raw_text,
+        "parsed_at": now,
+        "source_mode": "binance_copy_trading",
+        "source_modes": ["binance_copy_trading", "binance_copy_backfill"],
+        "channel": {"channelName": name},
+        "fetch_source": FETCH_CDP,
+    }
+    fs = fetch_source_for_item(record, FETCH_CDP)
+    if fs:
+        card["fetch_source"] = fs
+    if dt is not None:
+        card["_created_at_ts"] = int(dt.timestamp())
+    return card
+
+
+def sync_records_to_cards(
+    records: List[Dict[str, Any]],
+    *,
+    progress: ProgressCb = None,
+) -> Dict[str, Any]:
+    from signals.card_db import db_get_card_by_tweet_id
+    from signals.store import upsert_card
+
+    synced = 0
+    skipped = 0
+    cards: List[Dict[str, Any]] = []
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        card = record_to_card(row)
+        cid = str(card.get("tweet_id") or "").strip()
+        if cid:
+            existing = db_get_card_by_tweet_id(cid)
+            if existing:
+                merged = dict(existing)
+                sig_old = merged.get("signal") if isinstance(merged.get("signal"), dict) else {}
+                sig_new = card.get("signal") if isinstance(card.get("signal"), dict) else {}
+                sig = {**sig_old, **sig_new}
+                for key in ("copy_settlement", "round_trip", "copy_path", "path_summary"):
+                    if sig_new.get(key) is not None:
+                        sig[key] = sig_new[key]
+                merged["signal"] = sig
+                if card.get("text"):
+                    merged["text"] = card["text"]
+                if card.get("raw_text"):
+                    merged["raw_text"] = card["raw_text"]
+                upsert_card(merged)
+                skipped += 1
+                if is_trade_signal(sig):
+                    cards.append(merged)
+                continue
+        upsert_card(card)
+        synced += 1
+        if is_trade_signal(card.get("signal") or {}):
+            cards.append(card)
+    _log(progress, f"带单卡片入库 {synced} 条（跳过已有 {skipped}）")
+    return {"synced": synced, "skipped": skipped, "trade_cards": cards}

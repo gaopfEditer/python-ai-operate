@@ -1,0 +1,43 @@
+debugger_url: 127.0.0.1:9223
+backfill_range: last_30d
+cutoff_hours: 24
+max_records_per_lead: 50
+scroll_rounds: 12
+cycle_enabled: true
+cycle_min_minutes: 5
+cycle_max_minutes: 15
+first_crawl_hours: 24
+cycle_cutoff_hours: 24
+persist_cards: true
+push_enabled: false
+use_order_api: true
+backfill_max_records_per_lead: 400
+last_crawl_at: '2026-11-29T21:53:31+08:00'
+leads:
+- id: '5075281354358777856'
+  name: 熬鹰资本
+  tip1: 赚了就都提出去，超高杠杆，不建议跟
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5075281354358777856
+  enabled: true
+- id: '4532994172262753536'
+  name: Sky株式会社
+  tip1: '@0Xthaisky 领取私域跟单码✌️手续费%30超级返佣码893297596👈Web3 老兵 | 清华五道口金融MBA | 私募基金管理人 12年金融科技探索者。
+    曾作为牛币网创始人、人人矿場联合创始人亲历多轮牛熊。 深谙加密市场底层逻辑与传统资本运作，致力于在合规框架下探索数字资产的未来。 专注于宏观趋势与投研分析。点击进入币安聊天室获取更多信息。'
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/4532994172262753536
+  enabled: true
+- id: '5261429206216458753'
+  name: 爽翻翻
+  tip1: 必选跟单tradfi不然美股跟不上 定比跟单不设止损（请关注我的广场）金额不够可以跟爽翻天私域
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5261429206216458753
+  enabled: true
+- id: '5230099962881911809'
+  name: IMPERIAL TRADE
+  tip1: 15years of experience in forex & crypto trading.focus on risk management and
+    protect the money, Trader also need rest to avoid over thinking, don't be greedy.
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5230099962881911809
+  enabled: true
+- id: '5241753281755337728'
+  name: 短线的king
+  tip1: 擅长超短线交易，交易风格保守，注重复利回报 🌟定比跟单，禁止定额 🌟本人低杠杠，低收益，想一夜暴富的勿跟
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5241753281755337728
+  enabled: true

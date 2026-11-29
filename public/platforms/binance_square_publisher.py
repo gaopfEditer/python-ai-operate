@@ -1902,6 +1902,12 @@ function scorePublish(el, allowDisabled) {
   if (/btn|button|submit|primary/i.test(cls)) sc += 25;
   if (r.top > window.innerHeight * 0.45) sc += 60;
   if (inTopSiteNav(el)) sc -= 200;
+  const editor = document.querySelector('[data-pai-editor="1"]');
+  if (editor) {
+    const er = editor.getBoundingClientRect();
+    if (r.top >= er.bottom - 36 && r.top <= er.bottom + 140) sc += 95;
+    if (r.top < er.top - 20) sc -= 160;
+  }
   for (const scope of modalScope()) {
     if (scope.contains(el)) sc += 100;
   }
@@ -1978,6 +1984,50 @@ function fire(el) {
 fire(document.querySelector('[data-pai-title="1"]'));
 fire(document.querySelector('[data-pai-editor="1"]'));
 return true;
+"""
+
+_CLICK_BITGET_CONFIRM_JS = r"""
+function visible(el) {
+  if (!el || !el.getBoundingClientRect) return false;
+  const r = el.getBoundingClientRect();
+  if (r.width < 8 || r.height < 8) return false;
+  const st = window.getComputedStyle(el);
+  if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) < 0.05) return false;
+  if (st.pointerEvents === 'none') return false;
+  return true;
+}
+function norm(t) { return (t || '').trim().replace(/\s+/g, ''); }
+function confirmLabel(t) {
+  return t === '确认发布' || t === '确认' || t === '发表' || t === 'Submit' || t === 'Post' || t === '发送';
+}
+function clickTarget(el) {
+  return el.closest('button, [role="button"], a, [class*="btn" i]') || el;
+}
+function doClick(el) {
+  const clickEl = clickTarget(el);
+  clickEl.scrollIntoView({block:'center', inline:'center'});
+  try { clickEl.click(); return true; } catch (_) {}
+  try {
+    clickEl.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, view:window}));
+    return true;
+  } catch (_) { return false; }
+}
+let best = null, bestSc = -1;
+for (const el of document.querySelectorAll('button, [role="button"], a, span, div')) {
+  if (!visible(el)) continue;
+  const t = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || '');
+  if (!confirmLabel(t)) continue;
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+  let sc = 120;
+  const r = el.getBoundingClientRect();
+  if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') sc += 40;
+  if (r.top > window.innerHeight * 0.25) sc += 50;
+  if (t === '确认发布') sc += 60;
+  if (el.closest('[role="dialog"], [class*="modal" i], [class*="Modal"]')) sc += 80;
+  if (sc > bestSc) { bestSc = sc; best = el; }
+}
+if (!best) return false;
+return doClick(best);
 """
 
 _DEBUG_BITGET_SUBMIT_JS = r"""
@@ -2307,9 +2357,31 @@ return {hasEditor: !!ed, editorInModal, fileInputs: ins, editorClass: ed ? ed.cl
                 self.platform_name,
                 click_label or "发布",
             )
+            if self.platform_id == "bitget":
+                human_pause(0.35, 0.65)
+                if self._click_bitget_confirm_submit(driver):
+                    steps.append("confirm")
+                    human_pause(0.25, 0.45)
             ok, post_url, reason = self._wait_submit_confirmed(
                 driver, body=body, urls_before=urls_before
             )
+            if not ok and self.platform_id == "bitget":
+                logger.info("%s 首击未确认发出（%s），重试确认/发布", self.platform_name, reason)
+                human_pause(0.4, 0.7)
+                if self._click_bitget_confirm_submit(driver):
+                    steps.append("confirm_retry")
+                    ok, post_url, reason = self._wait_submit_confirmed(
+                        driver, body=body, urls_before=urls_before, timeout=12.0
+                    )
+                if not ok:
+                    self._sync_bitget_form(driver)
+                    if self._click_bitget_submit(driver):
+                        human_pause(0.35, 0.55)
+                        self._click_bitget_confirm_submit(driver)
+                        steps.append("submit_retry")
+                        ok, post_url, reason = self._wait_submit_confirmed(
+                            driver, body=body, urls_before=urls_before, timeout=12.0
+                        )
             if not ok:
                 err = f"已点击「{click_label or '发布'}」但帖子未发出：{reason}"
                 logger.warning("%s %s", self.platform_name, err)
@@ -3361,6 +3433,15 @@ return {
                 except Exception:
                     continue
             human_pause(0.6, 1.0)
+        return False
+
+    def _click_bitget_confirm_submit(self, driver) -> bool:
+        try:
+            if driver.execute_script(_CLICK_BITGET_CONFIRM_JS):
+                logger.info("%s 已点击「确认发布」", self.platform_name)
+                return True
+        except Exception as e:
+            logger.debug("Bitget 确认发布 click: %s", e)
         return False
 
     def _click_bitget_submit(self, driver) -> bool:

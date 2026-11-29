@@ -49,7 +49,15 @@ def is_trade_signal(sig: dict) -> bool:
         return False
     coins = [str(c).strip() for c in (sig.get("coins") or []) if str(c).strip()]
     direction = normalize_direction(str(sig.get("direction") or ""))
-    return bool(coins) and direction in ("long", "short")
+    if bool(coins) and direction in ("long", "short"):
+        return True
+    raw = str(sig.get("raw_action") or "").replace(" ", "")
+    if coins and raw:
+        if any(x in raw for x in ("开多", "开空", "平多", "平空", "买入", "卖出")):
+            return True
+        if "开" in raw or "平" in raw:
+            return True
+    return False
 
 PROVIDER_CN = {
     "heuristic": "规则解析",

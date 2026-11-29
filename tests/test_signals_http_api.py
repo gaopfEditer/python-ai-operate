@@ -630,8 +630,8 @@ class TestAnalyzeTimeout(unittest.TestCase):
             "signals.x_api.ensure_x_graphql_query_ids",
             return_value={"auth_token": "a", "ct0": "c"},
         ), mock.patch("signals.x_api.XApiClient", return_value=FakeClient()), mock.patch(
-            "signals.x_api._refresh_session_query_ids", side_effect=fake_refresh
-        ):
+            "signals.x_api._recover_user_by_screen_name_query_id", return_value=False
+        ), mock.patch("signals.x_api._refresh_session_query_ids", side_effect=fake_refresh):
             res = x_api.fetch_user_timeline_api("elonmusk", since=since, max_tweets=5)
         self.assertTrue(res.get("success"))
         self.assertEqual(uid_calls["n"], 2)
@@ -712,6 +712,53 @@ class TestAnalyzeTimeout(unittest.TestCase):
             res = x_api.fetch_list_timeline_api("2088443239435215337", since=since, max_tweets=5)
         self.assertTrue(res.get("success"))
         ensure.assert_called_once()
+
+
+class TestCardDbHandleFilter(unittest.TestCase):
+    def test_normalize_filter_handle_square_profile_id(self):
+        from signals.card_db import _normalize_filter_handle
+
+        slug = "square-creator-446e63a9fd9ef"
+        self.assertEqual(_normalize_filter_handle(slug), slug.lower())
+        self.assertEqual(_normalize_filter_handle("thankucrypto"), "thankucrypto")
+
+    def test_db_list_cards_single_square_profile(self):
+        from signals.card_db import db_list_cards, db_upsert_card
+
+        slug = "square-creator-filtertest99"
+        db_upsert_card(
+            {
+                "tweet_id": "990001",
+                "list_id": f"binance:{slug}",
+                "user_handle": slug,
+                "author": f"@{slug}",
+                "text": "filter probe",
+                "created_at": "2026-11-28T12:00:00+08:00",
+                "source_mode": "binance_square",
+                "signal": {"trade": True, "coins": ["BTC"], "direction": "long"},
+            }
+        )
+        db_upsert_card(
+            {
+                "tweet_id": "990002",
+                "list_id": "binance:yanchibit",
+                "user_handle": "yanchibit",
+                "author": "@yanchibit",
+                "text": "other kol",
+                "created_at": "2026-11-28T12:01:00+08:00",
+                "source_mode": "binance_square",
+                "signal": {"trade": True, "coins": ["ETH"], "direction": "short"},
+            }
+        )
+        rows = db_list_cards(
+            user_handle=slug,
+            merge_sources=True,
+            source_mode="binance_square",
+            limit=50,
+            hide_expired=False,
+        )
+        self.assertTrue(rows)
+        self.assertTrue(all((r.get("user_handle") or "").lower() == slug for r in rows))
 
 
 if __name__ == "__main__":

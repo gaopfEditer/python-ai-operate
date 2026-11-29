@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 import urllib.error
@@ -17,6 +18,7 @@ from signals.cdp_session_loader import (
     ensure_x_graphql_query_ids,
     get_cached_x_session,
     invalidate_cached_x_query_id,
+    patch_cached_x_session,
 )
 from signals.http_proxy import urlopen as vpn_urlopen
 from signals.x_session import DEFAULT_QUERY_IDS, query_id, resolve_x_session, session_ready
@@ -234,6 +236,54 @@ def _is_x_query_not_found_error(exc: BaseException) -> bool:
     return "query not found" in msg or (
         "404" in msg and ("query" in msg or "graphql" in msg)
     )
+
+
+_LEGACY_USER_BY_SCREEN_NAME_QIDS = frozenset({"G3KGOASz96M-Qu0nwmFhNg"})
+
+
+def _user_by_screen_name_probe_handles() -> Tuple[str, ...]:
+    raw = str(os.environ.get("X_USER_BY_SCREEN_NAME_PROBE") or "elonmusk").strip()
+    parts = tuple(h.strip().lstrip("@") for h in raw.split(",") if h.strip())
+    return parts or ("elonmusk",)
+
+
+def _recover_user_by_screen_name_query_id(
+    client: "XApiClient",
+    *,
+    progress: ProgressCb = None,
+) -> bool:
+    """
+    UserByScreenName 404 时先用已知 queryId 候选轻量探测，避免在未登录 CDP 标签上长时间导航。
+    成功则写回内存缓存（并尽力持久化 query_ids）。
+    """
+    from signals.x_session import maybe_persist_x_query_ids
+
+    current = query_id(client.session, "UserByScreenName")
+    candidates: List[str] = []
+    for qid in (DEFAULT_QUERY_IDS.get("UserByScreenName"), *_LEGACY_USER_BY_SCREEN_NAME_QIDS):
+        q = str(qid or "").strip()
+        if not q or q in candidates:
+            continue
+        if q == current and q not in _LEGACY_USER_BY_SCREEN_NAME_QIDS:
+            continue
+        candidates.append(q)
+
+    for probe_handle in _user_by_screen_name_probe_handles():
+        for qid in candidates:
+            trial = dict(client.session)
+            qids = dict(trial.get("query_ids") if isinstance(trial.get("query_ids"), dict) else {})
+            qids["UserByScreenName"] = qid
+            trial["query_ids"] = qids
+            client.replace_session(trial)
+            try:
+                client.user_id_by_screen_name(probe_handle)
+            except Exception:
+                continue
+            _log(progress, f"X API：UserByScreenName queryId 已切换为 {qid}")
+            patch_cached_x_session(trial)
+            maybe_persist_x_query_ids(trial)
+            return True
+    return False
 
 
 def _refresh_session_query_ids(
@@ -553,24 +603,44 @@ def fetch_user_timeline_api(
     except Exception as e:
         if _is_x_auth_error(e) or _is_x_query_not_found_error(e):
             if _is_x_query_not_found_error(e):
-                _log(progress, "X API 404 Query not found：清除 UserByScreenName queryId 并 force 刷新…")
+                _log(progress, "X API 404 Query not found：尝试轮换 UserByScreenName queryId…")
+                invalidate_cached_x_query_id("UserByScreenName")
+                if _recover_user_by_screen_name_query_id(client, progress=progress):
+                    try:
+                        uid = client.user_id_by_screen_name(h)
+                    except Exception as e2:
+                        return {"success": False, "error": str(e2), "items": [], "route": "x_api"}
+                elif _refresh_session_query_ids(
+                    client,
+                    ("UserByScreenName", op),
+                    debugger_url=debugger_url,
+                    navigate_urls=(f"https://x.com/{h}", "https://x.com/home"),
+                    progress=progress,
+                    invalidate_op="UserByScreenName",
+                ):
+                    try:
+                        uid = client.user_id_by_screen_name(h)
+                    except Exception as e2:
+                        return {"success": False, "error": str(e2), "items": [], "route": "x_api"}
+                else:
+                    return {"success": False, "error": str(e), "items": [], "route": "x_api"}
             else:
                 _log(progress, "X API 401：刷新 CDP queryId/Cookie 后重试用户解析…")
-            resolve_op = "UserByScreenName"
-            if _refresh_session_query_ids(
-                client,
-                (resolve_op, op),
-                debugger_url=debugger_url,
-                navigate_urls=(f"https://x.com/{h}", "https://x.com/home"),
-                progress=progress,
-                invalidate_op=resolve_op if _is_x_query_not_found_error(e) else "",
-            ):
-                try:
-                    uid = client.user_id_by_screen_name(h)
-                except Exception as e2:
-                    return {"success": False, "error": str(e2), "items": [], "route": "x_api"}
-            else:
-                return {"success": False, "error": str(e), "items": [], "route": "x_api"}
+                resolve_op = "UserByScreenName"
+                if _refresh_session_query_ids(
+                    client,
+                    (resolve_op, op),
+                    debugger_url=debugger_url,
+                    navigate_urls=(f"https://x.com/{h}", "https://x.com/home"),
+                    progress=progress,
+                    invalidate_op="",
+                ):
+                    try:
+                        uid = client.user_id_by_screen_name(h)
+                    except Exception as e2:
+                        return {"success": False, "error": str(e2), "items": [], "route": "x_api"}
+                else:
+                    return {"success": False, "error": str(e), "items": [], "route": "x_api"}
         else:
             return {"success": False, "error": str(e), "items": [], "route": "x_api"}
     by_id: Dict[str, Dict[str, Any]] = {}

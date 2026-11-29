@@ -41,7 +41,7 @@ def default_config() -> Dict[str, Any]:
         "use_profile_api": True,
         "replay_whisper_auto": False,
         "replay_whisper_max_days": 2,
-        "cycle_enabled": False,
+        "cycle_enabled": True,
         "cycle_min_minutes": 5,
         "cycle_max_minutes": 15,
         "first_crawl_hours": 8,

@@ -19,7 +19,7 @@ DEFAULT_BEARER = (
 
 DEFAULT_QUERY_IDS: Dict[str, str] = {
     "ListLatestTweetsTimeline": "RlZzktZY_9wJynoepm8ZsA",
-    "UserByScreenName": "G3KGOASz96M-Qu0nwmFhNg",
+    "UserByScreenName": "AMIBMjtxEEATh4z8V9GtRg",
     "UserTweets": "q6xj5bs0hapm9309hexA_g",
     "UserTweetsAndReplies": "6hvhmQQ9zPIR8RZWHFAm4w",
     "SearchTimeline": "VhUd6vHVmLBcw0uX-6jMLA",

@@ -194,13 +194,27 @@ def collect_signals(
         profile = str(extra.get("profile_id") or extra.get("square_profile") or handle).lower()
         is_x = sm in ("", "x", "twitter")
         is_bs = sm == "binance_square" or "binance_square" in (card.get("source_modes") or [])
+        is_copy = sm == "binance_copy_trading" or "binance_copy_trading" in (
+            card.get("source_modes") or []
+        )
         important = (is_x and handle in tw_imp) or (is_bs and profile in sq_imp)
         sig = card.get("signal") if isinstance(card.get("signal"), dict) else {}
-        trade = is_trade_signal(sig)
+        trade = is_trade_signal(sig) or is_copy
         if not important and not trade:
             continue
-        src_label = "推特" if is_x else ("币安广场" if is_bs else sm or "信号")
-        nick = names.get(f"x:{handle}") or names.get(f"bs:{profile}") or handle or profile or "未知"
+        src_label = (
+            "推特"
+            if is_x
+            else ("币安广场" if is_bs else ("币安带单" if is_copy else sm or "信号"))
+        )
+        nick = (
+            names.get(f"x:{handle}")
+            or names.get(f"bs:{profile}")
+            or str(card.get("author") or "").strip()
+            or handle
+            or profile
+            or "未知"
+        )
         tid = str(card.get("tweet_id") or card.get("id") or card.get("list_id") or "")
         item_id = f"sig:{sm or 'x'}:{tid or card.get('id', '')}"
         if not tid and not card.get("id"):
@@ -216,6 +230,22 @@ def collect_signals(
             title_parts.append(f"{','.join(coins[:3])} {dcdr.DIRECTION_ALIASES.get(direction, direction)}")
         title = " · ".join(title_parts)
         body_lines = []
+        if is_copy:
+            st = sig.get("copy_settlement") if isinstance(sig.get("copy_settlement"), dict) else {}
+            legs = sig.get("copy_round_legs") if isinstance(sig.get("copy_round_legs"), dict) else {}
+            raw_act = str(sig.get("raw_action") or "")
+            if st.get("status") == "settled" and st.get("pnl_pct") is not None:
+                body_lines.append(
+                    f"**回合结算** 盈亏 {float(st.get('pnl_pct')):+.2f}%"
+                )
+            elif "平" in raw_act:
+                body_lines.append("**平仓提醒**")
+            elif st.get("status") == "open" or "开" in raw_act:
+                body_lines.append("**开仓**")
+            if legs.get("open_entry_px") and legs.get("close_exit_px"):
+                body_lines.append(
+                    f"开平价 {legs.get('open_entry_px')} → {legs.get('close_exit_px')}"
+                )
         if important and trade and summary:
             body_lines.append(f"**摘要** {summary}")
         elif important and summary:

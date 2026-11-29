@@ -6,7 +6,7 @@
 const XApi = (() => {
   /** 常见 queryId 兜底（随 X 更新可能失效，优先用 inject 捕获的） */
   const DEFAULT_QUERY_IDS = {
-    UserByScreenName: 'G3KGOASz96M-Qu0nwmFhNg',
+    UserByScreenName: 'AMIBMjtxEEATh4z8V9GtRg',
     UserTweets: 'V7H0Ap3_Hh2xcaSQ8ZeePg',
     UserTweetsAndReplies: 'RIW0qY3yTqY82vRPC-grgQ',
     Likes: 'nXEl0lfN_XSznVMlprTyGmg',
