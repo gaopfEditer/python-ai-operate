@@ -12,7 +12,7 @@ persist_cards: true
 push_enabled: false
 use_order_api: true
 backfill_max_records_per_lead: 400
-last_crawl_at: '2026-11-29T21:53:31+08:00'
+last_crawl_at: '2026-11-29T23:57:24+08:00'
 leads:
 - id: '5075281354358777856'
   name: 熬鹰资本
@@ -40,4 +40,46 @@ leads:
   name: 短线的king
   tip1: 擅长超短线交易，交易风格保守，注重复利回报 🌟定比跟单，禁止定额 🌟本人低杠杠，低收益，想一夜暴富的勿跟
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5241753281755337728
+  enabled: true
+- id: '5108371059752839168'
+  name: 鎏渊
+  tip1: 💯🤔
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5108371059752839168
+  enabled: true
+- id: '5126298543040831233'
+  name: Bran Brandon
+  tip1: 私域和公域开单几乎一样。翻倍出本老板们，盈亏自负，不要怨天尤人。有回撤很正常。
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5126298543040831233
+  enabled: true
+- id: '5219911688676500225'
+  name: DAmorné
+  tip1: Choose Tradfi + Fixed Ratio Copying only. Keep everything else default.
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5219911688676500225
+  enabled: true
+- id: '5305355976370339073'
+  name: 金木爱交易
+  tip1: 币安手续费八折邀请码:JJMM888 11.4号用1500u滚仓到现在盈利10wu 准备了一万u带单挑战100wu 跟单请勾选Tradfi 中短线交易选手
+    主打快准狠 擅长熊市交易 浮盈加仓干死狗庄 跟单请选择定比跟单 跟单有风险 切勿重仓 推荐使用闲置小资金尝试
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5305355976370339073
+  enabled: true
+- id: '5170016259600335617'
+  name: 爽翻天
+  tip1: 满人跟私域 或 爽歪歪了呀公域 请把Tradfi✔，建议定比跟单不设止损。稍微亏损不要跳车会打回来的！
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5170016259600335617
+  enabled: true
+- id: '5221328836951983617'
+  name: Eth孙满仓
+  tip1: 跟单小号：抄底接刀 跟单小号：Btc止损迟到 稳健派职业交易员，只做顺势头寸，拒绝逆势博弈，擅长等待高确定性机会，严格执行风控。 推荐定比，止损设置最大化
+    盈利记得提走，盈亏自负 广场同名，交易动向会发布在广场
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5221328836951983617
+  enabled: true
+- id: '5256864043517141504'
+  name: 阿哲实记
+  tip1: 定比跟单！
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5256864043517141504
+  enabled: true
+- id: '5121809002771580416'
+  name: 海上方舟
+  tip1: 【小号：马丁一号、马丁二号】 （中低风险，稳定复利，低倍小仓位） “建议定比跟单，月目标收益率20％，细水长流。” 【严控风险，耐心复利，低倍小仓位】
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5121809002771580416
   enabled: true
