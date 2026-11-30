@@ -9,6 +9,11 @@ class TestBinanceCopyBapi(unittest.TestCase):
     def test_action_labels_open_short(self):
         self.assertEqual(action_labels("SELL", "SHORT"), ("开空", "卖出开空"))
 
+    def test_action_labels_without_position_side(self):
+        self.assertEqual(action_labels("BUY", ""), ("买入", "买入"))
+        self.assertEqual(action_labels("BUY", "BOTH"), ("买入", "买入"))
+        self.assertEqual(action_labels("SELL", ""), ("卖出", "卖出"))
+
     def test_order_row_to_raw_record(self):
         row = {
             "symbol": "VELVETUSDT",

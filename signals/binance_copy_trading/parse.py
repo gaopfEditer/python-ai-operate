@@ -56,6 +56,10 @@ def action_to_direction(action: str) -> str:
         return "long"
     if "平空" in text:
         return "short"
+    if text == "买入":
+        return "long"
+    if text == "卖出":
+        return "long"
     return "unknown"
 
 

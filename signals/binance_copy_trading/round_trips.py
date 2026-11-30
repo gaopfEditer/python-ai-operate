@@ -9,7 +9,7 @@ from signals.binance_copy_trading.parse import symbol_usdt
 from signals.binance_copy_trading.store import record_publish_dt
 
 _OPEN = frozenset({"开多", "开空", "买入"})
-_CLOSE = frozenset({"平多", "平空"})
+_CLOSE = frozenset({"平多", "平空", "卖出"})
 
 
 def _symbol(rec: Dict[str, Any]) -> str:
@@ -23,6 +23,8 @@ def _symbol(rec: Dict[str, Any]) -> str:
 
 def _side_from_open(action: str) -> str:
     a = str(action or "")
+    if a == "买入" or "买入开" in a or a == "开多":
+        return "long"
     if "空" in a:
         return "short"
     if "多" in a:
