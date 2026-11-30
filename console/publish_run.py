@@ -174,16 +174,21 @@ def _run_worker(
         "submit": submit,
         "job_id": job_id,
     }
-    from signals.trade_signal_publish import publish_payload_signal_fields
+    from signals.trade_signal_publish import resolve_publish_signal_fields
     from public import publish_log
 
-    sig = publish_payload_signal_fields({**body, **base}, job_id=job_id)
+    sig = resolve_publish_signal_fields({**body, **base}, job_id=job_id)
     for k, v in sig.items():
         if v in (None, ""):
             continue
         base[k] = v
+    _content_ref = publish_log.content_ref_from_body(
+        str(base.get("title") or ""),
+        str(base.get("content") or ""),
+    )
     publish_log.set_trace_context(
         job_id=job_id,
+        content_ref=_content_ref,
         channel=str(sig.get("channel") or ""),
         symbol=str(sig.get("symbol") or ""),
         direction=str(sig.get("direction") or ""),

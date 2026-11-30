@@ -540,6 +540,72 @@ def db_get_card_by_tweet_id(tweet_id: str) -> Optional[Dict[str, Any]]:
     return _row_to_card(row) if row else None
 
 
+def db_get_card_by_cards_api_id(cards_api_id: Any) -> Optional[Dict[str, Any]]:
+    raw = str(cards_api_id or "").strip()
+    if not raw.isdigit():
+        return None
+    cid = int(raw)
+    init_db()
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM signal_cards
+            WHERE CAST(json_extract(extra_json, '$.cards_api_id') AS INTEGER) = ?
+            ORDER BY created_at_ts DESC
+            LIMIT 1
+            """,
+            (cid,),
+        ).fetchone()
+        if row:
+            return _row_to_card(row)
+        row = conn.execute(
+            "SELECT * FROM signal_cards WHERE id=? LIMIT 1",
+            (cid,),
+        ).fetchone()
+    return _row_to_card(row) if row else None
+
+
+def db_find_recent_trade_card(
+    symbol: str,
+    direction: str,
+    *,
+    hours: int = 96,
+    limit: int = 400,
+) -> Optional[Dict[str, Any]]:
+    """Match newest trade card by normalized symbol + direction (做多/做空)."""
+    from signals.labels import direction_cn, is_trade_signal, normalize_direction
+    from signals.trade_signal_publish import normalize_trade_symbol
+
+    want_sym = normalize_trade_symbol(symbol)
+    if not want_sym:
+        return None
+    dir_cn = direction_cn(normalize_direction(direction) or direction)
+    if dir_cn not in ("做多", "做空"):
+        dir_cn = str(direction or "").strip()
+    if dir_cn not in ("做多", "做空"):
+        return None
+
+    from_ts = int((datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours or 96)))).timestamp())
+    cards = db_list_cards(only_trade=True, limit=max(50, min(int(limit or 400), 800)), from_ts=from_ts)
+    for card in cards:
+        if not is_trade_signal(card.get("signal") if isinstance(card.get("signal"), dict) else {}):
+            continue
+        sig = card.get("signal") if isinstance(card.get("signal"), dict) else {}
+        coins = sig.get("coins") or []
+        card_sym = ""
+        if coins:
+            card_sym = normalize_trade_symbol(str(coins[0]))
+        if not card_sym:
+            card_sym = normalize_trade_symbol(str(sig.get("symbol_pair") or ""))
+        if card_sym != want_sym:
+            continue
+        got_dir = direction_cn(str(sig.get("direction") or ""))
+        if got_dir != dir_cn:
+            continue
+        return card
+    return None
+
+
 def db_save_card_remote_id(tweet_id: str, cards_api_id: int) -> None:
     tid = str(tweet_id or "").strip()
     if not tid or not cards_api_id:

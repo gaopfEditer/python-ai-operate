@@ -9,7 +9,7 @@ import logging
 import re
 import threading
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -151,6 +151,59 @@ def content_ref_from_body(title: str, content: str) -> str:
         return ""
     digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
     return f"body:{digest}"
+
+
+def _signal_fields_from_log_record(rec: Dict[str, Any]) -> Dict[str, str]:
+    out = signal_fields_from_content(rec)
+    for key in ("cardId", "card_opened_at"):
+        val = rec.get(key)
+        if val in (None, ""):
+            continue
+        if key == "cardId":
+            out.setdefault("card_id", str(val).strip())
+        elif key == "card_opened_at":
+            out.setdefault("card_opened_at", str(val).strip())
+    return out
+
+
+def lookup_signal_by_content_ref(
+    content_ref: str,
+    *,
+    max_days: int = 14,
+) -> Dict[str, str]:
+    """Scan publish JSONL logs for the newest record with signal fields for this content_ref."""
+    cref = str(content_ref or "").strip()
+    if not cref:
+        return {}
+    now = datetime.now(timezone.utc).astimezone()
+    best: Dict[str, str] = {}
+    for day_offset in range(max(0, int(max_days or 0)) + 1):
+        day = now - timedelta(days=day_offset)
+        path = default_log_file(day)
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if str(rec.get("content_ref") or "").strip() != cref:
+                continue
+            row = _signal_fields_from_log_record(rec)
+            if not any(row.get(k) for k in ("channel", "symbol", "direction", "card_id")):
+                continue
+            if len(row) > len(best):
+                best = row
+            if all(best.get(k) for k in ("channel", "symbol", "direction", "card_id", "card_opened_at")):
+                return best
+    return best
 
 
 def sanitize_message(text: Any, *, max_len: int = 500) -> str:

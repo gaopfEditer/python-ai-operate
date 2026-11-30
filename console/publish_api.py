@@ -287,9 +287,9 @@ PUBLISH_SIGNAL_CONTENT_KEYS = (
 
 def build_publish_content(payload: Dict[str, Any]) -> Dict[str, Any]:
     """标题/正文 + 信号卡片元数据，供 publish_content 与 publish_log 使用。"""
-    from signals.trade_signal_publish import publish_payload_signal_fields
+    from signals.trade_signal_publish import publish_payload_signal_fields, resolve_publish_signal_fields
 
-    merged = dict(payload or {})
+    merged = resolve_publish_signal_fields(payload, job_id=str((payload or {}).get("job_id") or ""))
     extra = publish_payload_signal_fields(merged, job_id=str(merged.get("job_id") or ""))
     for k, v in extra.items():
         if v in (None, ""):
@@ -533,10 +533,9 @@ def handle(
             "media_paths": list(draft.get("media_paths") or []),
             "draft_id": draft_id,
         }
-        from signals.trade_signal_publish import publish_payload_signal_fields
+        from signals.trade_signal_publish import resolve_publish_signal_fields
 
-        payload.update(publish_payload_signal_fields(body))
-        payload.update(publish_payload_signal_fields(draft))
+        payload.update(resolve_publish_signal_fields({**draft, **body}))
         if not payload["content"] and not payload["media_paths"]:
             return _json_bytes({"success": False, "error": "草稿无正文与图片"}, 400)
         if async_mode:
@@ -604,9 +603,9 @@ def handle(
         "media_paths": media_paths,
         "draft_id": draft_id,
     }
-    from signals.trade_signal_publish import publish_payload_signal_fields
+    from signals.trade_signal_publish import resolve_publish_signal_fields
 
-    payload.update(publish_payload_signal_fields(body))
+    payload.update(resolve_publish_signal_fields({**payload, **body}))
     if async_mode:
         b, st, ct = _start_job(payload)
         if draft_id and st == 200:

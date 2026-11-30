@@ -95,6 +95,18 @@ def publish_content(
     aborted = False
     t0 = time.perf_counter()
     trace_job = str(job_id or content.get("job_id") or "").strip()
+    try:
+        from signals.trade_signal_publish import resolve_publish_signal_fields
+
+        resolved = resolve_publish_signal_fields(content, job_id=trace_job)
+        if isinstance(content, dict):
+            for key, val in resolved.items():
+                if val in (None, "") or key in ("channelName",):
+                    continue
+                if not str(content.get(key) or "").strip():
+                    content[key] = val
+    except Exception:
+        pass
     content_ref = publish_log.content_ref_from_body(
         str(content.get("title") or ""),
         str(content.get("content") or content.get("text") or ""),
