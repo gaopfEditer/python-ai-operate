@@ -1,6 +1,7 @@
 # coding=utf-8
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
@@ -12,6 +13,7 @@ from signals.labels import is_trade_signal
 
 ProgressCb = Optional[Callable[[str], None]]
 COPY_LIST_ROOT = "binance:copy"
+logger = logging.getLogger(__name__)
 
 
 def _log(cb: ProgressCb, msg: str) -> None:
@@ -107,4 +109,15 @@ def sync_records_to_cards(
         if is_trade_signal(card.get("signal") or {}):
             cards.append(card)
     _log(progress, f"带单卡片入库 {synced} 条（跳过已有 {skipped}）")
+    if cards:
+        try:
+            from signals.taskos_live_feed import push_operate_cards
+
+            push_operate_cards(cards)
+        except Exception:
+            logger.warning(
+                "taskos live-feed 推送启动失败（入库不受影响，%d 张交易卡）",
+                len(cards),
+                exc_info=True,
+            )
     return {"synced": synced, "skipped": skipped, "trade_cards": cards}

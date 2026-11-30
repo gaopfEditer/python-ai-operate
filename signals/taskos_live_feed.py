@@ -1,0 +1,99 @@
+# coding=utf-8
+"""Operate 信号卡 → 本机 taskos live-feed（:3852）实时 WebSocket 扇出。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE = "http://127.0.0.1:3852"
+TIMEOUT_S = 4.0
+
+
+def _feed_base() -> str:
+    raw = (
+        os.environ.get("TASKOS_LIVE_FEED_URL", "").strip()
+        or os.environ.get("AUTOSCRIPT_LIVE_FEED_URL", "").strip()
+        or DEFAULT_BASE
+    )
+    return raw.rstrip("/") or DEFAULT_BASE
+
+
+def _feed_token() -> str:
+    return (
+        os.environ.get("TASKOS_LIVE_FEED_TOKEN", "").strip()
+        or os.environ.get("PRIORITY_QUEUE_SECRET", "").strip()
+    )
+
+
+def _post_sync(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
+    base = _feed_base()
+    token = _feed_token()
+    url = f"{base}/queue/priority/push"
+    body = json.dumps({"cards": batch}, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+        headers["X-Relay-Secret"] = token
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return json.loads(raw) if raw.strip() else {"ok": True}
+            except json.JSONDecodeError:
+                return {"ok": True, "raw": raw[:200]}
+    except urllib.error.HTTPError as e:
+        snippet = ""
+        try:
+            snippet = e.read().decode("utf-8", errors="replace")[:200]
+        except OSError:
+            pass
+        return {"ok": False, "error": f"HTTP {e.code}", "body": snippet}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _post_background(batch: List[Dict[str, Any]]) -> None:
+    try:
+        result = _post_sync(batch)
+        if result.get("ok") is False:
+            logger.warning(
+                "taskos live-feed 推送失败（%d 张卡，入库不受影响）: %s",
+                len(batch),
+                result.get("error") or result,
+            )
+    except Exception:
+        logger.warning(
+            "taskos live-feed 推送异常（%d 张卡，入库不受影响）",
+            len(batch),
+            exc_info=True,
+        )
+
+
+def push_operate_cards(
+    cards: List[Dict[str, Any]],
+    *,
+    background: bool = True,
+) -> Dict[str, Any]:
+    """POST /queue/priority/push，由 live-feed 映射 priority_card 并 WS 广播；cards 为空时 no-op。"""
+    batch = [c for c in (cards or []) if isinstance(c, dict) and c]
+    if not batch:
+        return {"ok": True, "skipped": True, "reason": "empty"}
+
+    if background:
+        threading.Thread(
+            target=_post_background,
+            args=(batch,),
+            name="taskos-live-feed-push",
+            daemon=True,
+        ).start()
+        return {"ok": True, "queued": len(batch)}
+    return _post_sync(batch)
