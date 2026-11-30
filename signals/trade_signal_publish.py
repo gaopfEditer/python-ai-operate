@@ -15,6 +15,7 @@ import os
 import re
 import time
 import uuid
+from datetime import timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urlparse
@@ -359,6 +360,173 @@ def publish_payload_signal_fields(body: Optional[Dict[str, Any]] = None, *, job_
     return out
 
 
+_SIGNAL_HINT_BRACKET = re.compile(r"【([A-Za-z0-9]{2,24})】\s*(做多|做空)")
+_SIGNAL_HINT_USDT = re.compile(r"\b([A-Z][A-Z0-9]{1,24}USDT)\b")
+
+
+def _publish_signal_complete(fields: Dict[str, Any]) -> bool:
+    row = fields if isinstance(fields, dict) else {}
+    return all(
+        str(row.get(k) or "").strip()
+        for k in ("channel", "symbol", "direction", "cardId", "cardOpenedAt")
+    )
+
+
+def parse_signal_hints_from_text(title: str = "", content: str = "") -> Dict[str, str]:
+    """Best-effort symbol/direction from trade-signal CDP publish text (no channel)."""
+    text = f"{title or ''}\n{content or ''}".strip()
+    if not text:
+        return {}
+    out: Dict[str, str] = {}
+    m = _SIGNAL_HINT_BRACKET.search(text)
+    if m:
+        sym = normalize_trade_symbol(m.group(1))
+        if sym:
+            out["symbol"] = sym
+        out["direction"] = m.group(2)
+    if not out.get("symbol"):
+        m2 = _SIGNAL_HINT_USDT.search(text)
+        if m2:
+            out["symbol"] = normalize_trade_symbol(m2.group(1))
+    if not out.get("direction"):
+        if "做空" in text and "做多" not in text:
+            out["direction"] = "做空"
+        elif "做多" in text and "做空" not in text:
+            out["direction"] = "做多"
+    return out
+
+
+def _card_opened_at_iso(card: Dict[str, Any]) -> str:
+    from signals.store import parse_dt
+
+    raw = str(card.get("created_at") or card.get("published_iso") or "").strip()
+    dt = parse_dt(raw)
+    if dt is None:
+        return raw
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def signal_fields_from_local_card(card: Dict[str, Any]) -> Dict[str, Any]:
+    """Map a stored list-signal card to CDP publish / live-feed field names."""
+    from signals.push import load_channels_config, resolve_binance_square_channel, resolve_channel
+    from signals.push import _is_binance_square_card  # noqa: PLC2701
+    from signals.labels import direction_cn, is_trade_signal
+
+    if not isinstance(card, dict):
+        return {}
+    sig = card.get("signal") if isinstance(card.get("signal"), dict) else {}
+    if not is_trade_signal(sig):
+        return {}
+    cfg = load_channels_config()
+    if _is_binance_square_card(card):
+        ch = resolve_binance_square_channel(card)
+    else:
+        ch = resolve_channel(str(card.get("author") or ""), cfg)
+    channel = str(ch.get("channelName") or ch.get("name") or card.get("author") or "").strip()
+    coins = sig.get("coins") or []
+    symbol = ""
+    if coins:
+        symbol = normalize_trade_symbol(str(coins[0]))
+    if not symbol:
+        symbol = normalize_trade_symbol(str(sig.get("symbol_pair") or ""))
+    direction = direction_cn(str(sig.get("direction") or ""))
+    if direction == "未知":
+        direction = ""
+    card_id = card.get("cards_api_id") or card.get("cardId") or card.get("card_id")
+    opened = _card_opened_at_iso(card)
+    out: Dict[str, Any] = {}
+    if channel:
+        out["channel"] = channel
+        out["channelName"] = channel
+    if symbol:
+        out["symbol"] = symbol
+    if direction:
+        out["direction"] = direction
+    if card_id not in (None, ""):
+        out["cardId"] = card_id
+        out["card_id"] = card_id
+    if opened:
+        out["cardOpenedAt"] = opened
+        out["card_opened_at"] = opened
+    return out
+
+
+def _merge_signal_field_dict(base: Dict[str, Any], extra: Dict[str, Any]) -> None:
+    for k, v in (extra or {}).items():
+        if v in (None, ""):
+            continue
+        if k in ("channelName",) and base.get("channel"):
+            continue
+        if str(base.get(k) or "").strip():
+            continue
+        base[k] = v
+
+
+def recover_publish_signal_fields(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Fill missing trade-signal metadata when callers only send body/content_ref."""
+    from public import publish_log
+
+    row = dict(body) if isinstance(body, dict) else {}
+    title = str(row.get("title") or "")
+    content = str(row.get("content") or row.get("text") or "")
+    cref = str(row.get("content_ref") or "").strip()
+    if not cref:
+        cref = publish_log.content_ref_from_body(title, content)
+
+    recovered: Dict[str, Any] = {}
+
+    if cref:
+        _merge_signal_field_dict(recovered, publish_log.lookup_signal_by_content_ref(cref))
+
+    card_id = row.get("cardId") or row.get("card_id")
+    nested = row.get("signal") if isinstance(row.get("signal"), dict) else {}
+    if card_id in (None, ""):
+        card_id = nested.get("cardId") or nested.get("card_id")
+    if card_id not in (None, ""):
+        try:
+            from signals.card_db import db_get_card_by_cards_api_id
+
+            card = db_get_card_by_cards_api_id(card_id)
+            if card:
+                _merge_signal_field_dict(recovered, signal_fields_from_local_card(card))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("card lookup by id failed: %s", exc)
+
+    hints = parse_signal_hints_from_text(title, content)
+    _merge_signal_field_dict(recovered, hints)
+
+    sym = str(recovered.get("symbol") or hints.get("symbol") or "").strip()
+    direction = str(recovered.get("direction") or hints.get("direction") or "").strip()
+    if sym and direction and not _publish_signal_complete(recovered):
+        try:
+            from signals.card_db import db_find_recent_trade_card
+
+            card = db_find_recent_trade_card(sym, direction)
+            if card:
+                _merge_signal_field_dict(recovered, signal_fields_from_local_card(card))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("card lookup by symbol failed: %s", exc)
+
+    return recovered
+
+
+def resolve_publish_signal_fields(
+    body: Optional[Dict[str, Any]] = None,
+    *,
+    job_id: str = "",
+) -> Dict[str, Any]:
+    """Extract + recover card/signal fields for CDP publish and live-feed events."""
+    row = dict(body) if isinstance(body, dict) else {}
+    merged = dict(row)
+    _merge_signal_field_dict(merged, publish_payload_signal_fields(row, job_id=job_id))
+    if not _publish_signal_complete(merged):
+        _merge_signal_field_dict(merged, recover_publish_signal_fields(merged))
+    _merge_signal_field_dict(merged, publish_payload_signal_fields(merged, job_id=job_id))
+    return merged
+
+
 def publish_text_with_image(
     *,
     text: str,
@@ -403,7 +571,7 @@ def run_trade_signal_pipeline(body: Dict[str, Any]) -> Dict[str, Any]:
 
     event = str(body.get("event") or body.get("phase") or "entry").strip() or "entry"
     job_id = str(body.get("job_id") or body.get("jobId") or "").strip()
-    signal_fields = publish_payload_signal_fields(body, job_id=job_id)
+    signal_fields = resolve_publish_signal_fields(body, job_id=job_id)
     for k, v in signal_fields.items():
         if v in (None, ""):
             continue
