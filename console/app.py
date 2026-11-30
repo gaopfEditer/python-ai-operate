@@ -4508,16 +4508,21 @@ def handle_api(
 
     if path == "/api/signals/binance-copy/config" and method == "GET":
         from signals.binance_copy_trading.cycle_watcher import status as bct_cycle_status
-        from signals.binance_copy_trading.stats import summary_from_state
+        from signals.binance_copy_trading.stats import (
+            normalize_summary_range,
+            summary_from_state,
+        )
         from signals.binance_copy_trading.store import load_config, load_state
 
+        range_raw = (query.get("range") or query.get("backfill_range") or [""])[0]
+        range_key = normalize_summary_range(range_raw)
         st = load_state()
         return _json_bytes(
             {
                 "success": True,
                 "config": load_config(),
                 "state": st,
-                "round_trip_summary": summary_from_state(st),
+                "round_trip_summary": summary_from_state(st, range_key=range_key),
                 "cycle": bct_cycle_status(),
             }
         )

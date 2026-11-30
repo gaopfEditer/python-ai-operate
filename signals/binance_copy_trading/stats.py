@@ -2,7 +2,20 @@
 """币安带单回合汇总：开平仓配对后的胜率 / 盈亏。"""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+from signals.backfill_range import resolve_backfill_since
+
+_SUMMARY_RANGES = frozenset({"last_7d", "last_30d", "last_90d"})
+_DEFAULT_SUMMARY_RANGE = "last_30d"
+
+
+def normalize_summary_range(raw: object) -> str:
+    key = str(raw or "").strip().lower()
+    if key in _SUMMARY_RANGES:
+        return key
+    return _DEFAULT_SUMMARY_RANGE
 
 
 def summarize_round_trips(
@@ -74,20 +87,90 @@ def summarize_round_trips(
     }
 
 
-def summary_from_state(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _shanghai_now(now: Optional[datetime] = None) -> datetime:
+    from signals.tweet_log import BEIJING_TZ
+
+    if now is None:
+        return datetime.now(BEIJING_TZ)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=BEIJING_TZ)
+    return now.astimezone(BEIJING_TZ)
+
+
+def trip_close_dt(trip: Dict[str, Any], *, now: Optional[datetime] = None) -> Optional[datetime]:
+    """用于时间窗筛选：优先真实时间戳，否则平仓标签，否则开仓标签。"""
+    for key in ("exit_ms", "close_ms", "close_time_ts", "close_ts"):
+        raw = trip.get(key)
+        if raw is None or str(raw).strip() in ("", "0"):
+            continue
+        try:
+            ms = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if ms > 0:
+            return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
+    for key in ("close_time_iso", "close_time"):
+        iso = str(trip.get(key) or "").strip()
+        if not iso:
+            continue
+        try:
+            dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except (TypeError, ValueError):
+            pass
+    from signals.binance_copy_trading.parse import parse_time_label
+
+    ref = _shanghai_now(now)
+    label = str(trip.get("close_time_label") or "").strip()
+    if not label:
+        label = str(trip.get("open_time_label") or "").strip()
+    if not label:
+        return None
+    return parse_time_label(label, now=ref)
+
+
+def filter_trips_in_range(
+    trips: List[Dict[str, Any]],
+    since: datetime,
+    *,
+    now: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    rows = [t for t in (trips or []) if isinstance(t, dict)]
+    out: List[Dict[str, Any]] = []
+    for t in rows:
+        dt = trip_close_dt(t, now=now)
+        if dt is None:
+            continue
+        if dt >= since:
+            out.append(t)
+    return out
+
+
+def summary_from_state(
+    state: Optional[Dict[str, Any]],
+    *,
+    range_key: str = _DEFAULT_SUMMARY_RANGE,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
     st = state if isinstance(state, dict) else {}
     blob = st.get("backfill_round_trips") if isinstance(st.get("backfill_round_trips"), dict) else {}
     by_lead = blob.get("by_lead") if isinstance(blob.get("by_lead"), dict) else {}
+    rk = normalize_summary_range(range_key)
+    ref = _shanghai_now(now)
+    since, _ = resolve_backfill_since(rk, now=ref)
     all_trips: List[Dict[str, Any]] = []
     by_kol: Dict[str, Any] = {}
     for lid, trips in by_lead.items():
         if not isinstance(trips, list):
             continue
-        all_trips.extend(trips)
-        by_kol[str(lid)] = summarize_round_trips(trips)
+        filtered = filter_trips_in_range(trips, since, now=ref)
+        all_trips.extend(filtered)
+        by_kol[str(lid)] = summarize_round_trips(filtered)
     overall = summarize_round_trips(all_trips)
     return {
-        "range": blob.get("range") or "",
+        "range": rk,
         "updated_at": blob.get("updated_at") or "",
         "overall": overall,
         "by_lead": by_kol,
