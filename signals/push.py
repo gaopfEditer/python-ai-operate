@@ -866,7 +866,9 @@ def enrich_card_channel(card: Dict[str, Any], cfg: Optional[Dict[str, Any]] = No
         str(card.get("parsed_at") or ""),
         fallback_now=True,
     )
-    return out
+    from signals.binance_copy_trading.store import enrich_copy_lead_meta
+
+    return enrich_copy_lead_meta(out)
 
 
 def build_test_payload(

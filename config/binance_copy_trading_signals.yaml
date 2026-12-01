@@ -41,6 +41,8 @@ leads:
   tip1: 擅长超短线交易，交易风格保守，注重复利回报 🌟定比跟单，禁止定额 🌟本人低杠杠，低收益，想一夜暴富的勿跟
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5241753281755337728
   enabled: true
+  favorite: true
+  autotrade: true
 - id: '5108371059752839168'
   name: 鎏渊
   tip1: 💯🤔
@@ -73,11 +75,14 @@ leads:
     盈利记得提走，盈亏自负 广场同名，交易动向会发布在广场
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5221328836951983617
   enabled: true
+  favorite: true
+  autotrade: true
 - id: '5256864043517141504'
   name: 阿哲实记
   tip1: 定比跟单！
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5256864043517141504
   enabled: true
+  favorite: true
 - id: '5121809002771580416'
   name: 海上方舟
   tip1: 【小号：马丁一号、马丁二号】 （中低风险，稳定复利，低倍小仓位） “建议定比跟单，月目标收益率20％，细水长流。” 【严控风险，耐心复利，低倍小仓位】
