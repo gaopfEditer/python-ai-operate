@@ -19,6 +19,97 @@ STATE_PATH = PROJECT_ROOT / "output" / "signals" / "binance_copy_trading_state.j
 _LOCK = threading.RLock()
 
 
+def lead_bool_flag(value: Any) -> bool:
+    """YAML / API 布尔：缺省为 False。"""
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off", ""):
+            return False
+    return bool(value)
+
+
+def normalize_lead_entry(lead: Dict[str, Any]) -> Dict[str, Any]:
+    lid = str(lead.get("id") or lead_id_from_url(str(lead.get("url") or ""))).strip()
+    url = str(lead.get("url") or "").strip()
+    if not lid and url:
+        lid = lead_id_from_url(url)
+    if not url and lid:
+        url = f"https://www.binance.com/zh-CN/copy-trading/lead-details/{lid}"
+    name = str(lead.get("name") or lead.get("kolName") or lid).strip()
+    favorite = lead_bool_flag(lead.get("favorite"))
+    autotrade = lead_bool_flag(lead.get("autotrade"))
+    return {
+        "id": lid,
+        "name": name,
+        "tip1": str(lead.get("tip1") or "").strip(),
+        "url": url,
+        "enabled": bool(lead.get("enabled", True)),
+        "favorite": favorite,
+        "autotrade": autotrade,
+    }
+
+
+def find_lead_by_id(cfg: Dict[str, Any], lead_id: str) -> Optional[Dict[str, Any]]:
+    want = str(lead_id or "").strip()
+    if not want:
+        return None
+    for lead in cfg.get("leads") or []:
+        if not isinstance(lead, dict):
+            continue
+        if str(lead.get("id") or "").strip() == want:
+            return lead
+    return None
+
+
+def enrich_copy_lead_meta(
+    card: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """给带单卡片附上 lead 元数据（id / name / favorite / autotrade）。"""
+    sm = str(card.get("source_mode") or "")
+    modes = [str(x or "") for x in (card.get("source_modes") or [])]
+    lid = str(card.get("list_id") or "")
+    if sm != "binance_copy_trading" and "binance_copy_trading" not in modes:
+        if not lid.startswith("binance:copy:"):
+            return card
+    out = dict(card)
+    lead_id = str(out.get("copy_lead_id") or out.get("lead_id") or "").strip()
+    if not lead_id and lid.startswith("binance:copy:"):
+        lead_id = lid.split(":", 2)[-1].strip()
+    if not lead_id:
+        uh = str(out.get("user_handle") or "").strip()
+        if uh.startswith("copy-"):
+            lead_id = uh[5:].strip()
+    cfg = cfg or load_config()
+    lead = find_lead_by_id(cfg, lead_id) if lead_id else None
+    favorite = lead_bool_flag(lead.get("favorite")) if lead else lead_bool_flag(out.get("favorite"))
+    autotrade = lead_bool_flag(lead.get("autotrade")) if lead else lead_bool_flag(out.get("autotrade"))
+    if lead_id:
+        out["copy_lead_id"] = lead_id
+        out["lead_id"] = lead_id
+    if lead:
+        name = str(lead.get("name") or lead_id or "").strip()
+        if name:
+            out["copy_lead_name"] = name
+    out["favorite"] = favorite
+    out["autotrade"] = autotrade
+    ch = out.get("channel") if isinstance(out.get("channel"), dict) else {}
+    ch = dict(ch)
+    ch["favorite"] = favorite
+    ch["autotrade"] = autotrade
+    if lead_id:
+        ch["copyLeadId"] = lead_id
+    out["channel"] = ch
+    return out
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
@@ -58,13 +149,23 @@ def load_config() -> Dict[str, Any]:
         for extra in ("cycle_enabled", "last_crawl_at", "leads"):
             if extra in raw:
                 cfg[extra] = raw[extra]
+    norm_leads: List[Dict[str, Any]] = []
+    for lead in cfg.get("leads") or []:
+        if not isinstance(lead, dict):
+            continue
+        lid = str(lead.get("id") or lead_id_from_url(str(lead.get("url") or ""))).strip()
+        if not lid:
+            continue
+        norm_leads.append({**lead, **normalize_lead_entry(lead)})
+    cfg["leads"] = norm_leads
     return cfg
 
 
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     payload = default_config()
     payload.update(cfg or {})
-    norm: List[Dict[str, Any]] = []
+    yaml_leads: List[Dict[str, Any]] = []
+    full_leads: List[Dict[str, Any]] = []
     for lead in payload.get("leads") or []:
         if not isinstance(lead, dict):
             continue
@@ -76,20 +177,26 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
             url = f"https://www.binance.com/zh-CN/copy-trading/lead-details/{lid}"
         if not lid:
             continue
-        name = str(lead.get("name") or lead.get("kolName") or lid).strip()
-        norm.append(
-            {
-                "id": lid,
-                "name": name,
-                "tip1": str(lead.get("tip1") or "").strip(),
-                "url": url,
-                "enabled": bool(lead.get("enabled", True)),
-            }
-        )
-    payload["leads"] = norm
+        entry = normalize_lead_entry({**lead, "id": lid, "url": url})
+        row: Dict[str, Any] = {
+            "id": entry["id"],
+            "name": entry["name"],
+            "tip1": entry["tip1"],
+            "url": entry["url"],
+            "enabled": entry["enabled"],
+        }
+        if entry["favorite"]:
+            row["favorite"] = True
+        if entry["autotrade"]:
+            row["autotrade"] = True
+        yaml_leads.append(row)
+        full_leads.append(entry)
+    payload["leads"] = full_leads
+    sink = dict(payload)
+    sink["leads"] = yaml_leads
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(
-        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+        yaml.safe_dump(sink, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
     return payload

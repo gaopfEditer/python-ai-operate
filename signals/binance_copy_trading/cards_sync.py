@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
 
 from signals.binance_copy_trading.parse import format_copy_trade_blurb
-from signals.binance_copy_trading.store import record_publish_dt
+from signals.binance_copy_trading.store import enrich_copy_lead_meta, record_publish_dt
 from signals.fetch_source import FETCH_CDP, fetch_source_for_item
 from signals.labels import is_trade_signal
 
@@ -65,7 +65,12 @@ def record_to_card(record: Dict[str, Any]) -> Dict[str, Any]:
         card["fetch_source"] = fs
     if dt is not None:
         card["_created_at_ts"] = int(dt.timestamp())
-    return card
+    card["copy_lead_id"] = lead_id
+    card["lead_id"] = lead_id
+    card["copy_lead_name"] = name
+    card["favorite"] = bool(record.get("favorite"))
+    card["autotrade"] = bool(record.get("autotrade"))
+    return enrich_copy_lead_meta(card)
 
 
 def sync_records_to_cards(
@@ -99,6 +104,19 @@ def sync_records_to_cards(
                     merged["text"] = card["text"]
                 if card.get("raw_text"):
                     merged["raw_text"] = card["raw_text"]
+                for key in (
+                    "copy_lead_id",
+                    "lead_id",
+                    "copy_lead_name",
+                    "favorite",
+                    "autotrade",
+                ):
+                    if key in card:
+                        merged[key] = card[key]
+                ch_new = card.get("channel") if isinstance(card.get("channel"), dict) else {}
+                if ch_new:
+                    ch_old = merged.get("channel") if isinstance(merged.get("channel"), dict) else {}
+                    merged["channel"] = {**ch_old, **ch_new}
                 upsert_card(merged)
                 skipped += 1
                 if is_trade_signal(sig):

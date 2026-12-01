@@ -159,6 +159,10 @@ def enrich_record(lead: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, Any]:
     row = dict(raw or {})
     row["lead_id"] = lead_id
     row["kol_name"] = str(lead.get("name") or lead.get("kolName") or lead_id).strip()
+    from signals.binance_copy_trading.store import lead_bool_flag
+
+    row["favorite"] = lead_bool_flag(lead.get("favorite"))
+    row["autotrade"] = lead_bool_flag(lead.get("autotrade"))
     row["tip1"] = str(lead.get("tip1") or "").strip()
     row["url"] = str(lead.get("url") or "").strip()
     row["raw_body"] = str(row.get("body") or "").strip()
