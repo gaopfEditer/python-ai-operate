@@ -4127,7 +4127,16 @@ return removed;
 
         before = self._count_editor_media(driver, prefer="image")
         try:
-            driver.execute_script(
+            from public.platforms.cdp_common import publish_focus_guard
+
+            focus_ctx = publish_focus_guard()
+        except Exception:
+            from contextlib import nullcontext
+
+            focus_ctx = nullcontext()
+        try:
+            with focus_ctx:
+                driver.execute_script(
                 """
                 const title = document.querySelector('[data-pai-title="1"]');
                 if (title) { try { title.blur(); } catch (_) {} }
@@ -4138,9 +4147,9 @@ return removed;
                 ed.focus();
                 return true;
                 """
-            )
-            editor = driver.find_element(By.CSS_SELECTOR, '[data-pai-editor="1"]')
-            ActionChains(driver).move_to_element(editor).click().key_down(Keys.COMMAND).send_keys("v").key_up(Keys.COMMAND).perform()
+                )
+                editor = driver.find_element(By.CSS_SELECTOR, '[data-pai-editor="1"]')
+                ActionChains(driver).move_to_element(editor).click().key_down(Keys.COMMAND).send_keys("v").key_up(Keys.COMMAND).perform()
             deadline = time.time() + 4.0
             while time.time() < deadline:
                 if self._count_editor_media(driver, prefer="image") > before:
