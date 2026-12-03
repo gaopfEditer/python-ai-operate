@@ -17,6 +17,7 @@ from public.platforms.cdp_common import (
     current_href,
     find_file_inputs,
     human_pause,
+    ensure_site_navigation,
     navigate_or_activate,
     normalize_media_paths,
     open_url_new_tab,
@@ -2145,17 +2146,23 @@ class BinanceSquarePublisher:
                     raise
             driver = self.driver
             logger.info("%s 打开广场 %s", self.platform_name, self.square_url)
-            navigate_or_activate(driver, self.square_url)
-            href = self._wait_on_site(driver, timeout=18.0)
+            ok_nav, href = ensure_site_navigation(
+                driver, self.square_url, navigate_timeout=8.0, land_timeout=20.0
+            )
+            if not ok_nav:
+                href = href or self._wait_on_site(driver, timeout=6.0)
+            else:
+                href = href or current_href(driver)
             logger.info("%s 当前页 %s", self.platform_name, href or "(空)")
             if not self._href_on_site(href):
                 hint = "（未能读取页签地址，可能没切到目标页）" if not href else ""
                 return {
                     "success": False,
                     "error": f"{self.platform_name}没有打开，当前是 {href or '未知页面'}{hint}",
-                    "steps": steps,
+                    "steps": steps + ([] if ok_nav else ["navigate_failed"]),
                     "platform": self.platform_id,
                     "last_url": href or "",
+                    "failed_step": "navigate",
                 }
             steps.append("square")
             human_pause(0.4, 0.8)
@@ -2199,7 +2206,9 @@ class BinanceSquarePublisher:
                 else:
                     self._click_compose(driver, steps)
                 for alt in self._alt_square_urls():
-                    navigate_or_activate(driver, alt)
+                    ensure_site_navigation(
+                        driver, alt, navigate_timeout=6.0, land_timeout=14.0
+                    )
                     human_pause(1.0, 1.6)
                     if self._wait_for_editor(driver, self.wait_sec):
                         break
@@ -3223,6 +3232,7 @@ return {
         last: dict = {}
         closed_since = None
         last_log = 0.0
+        bitget_confirm_at = 0.0
         while time.time() < deadline:
             raise_if_publish_aborted()
             post_url = self._pick_new_post_url(driver, urls_before)
@@ -3275,6 +3285,10 @@ return {
             modal_on = bool(last.get("modalOpen"))
             editor_len = int(last.get("editorLen") or 0)
             composing = editor_on or modal_on
+            if self.platform_id == "bitget" and composing and now - bitget_confirm_at >= 1.8:
+                if self._click_bitget_confirm_submit(driver):
+                    bitget_confirm_at = now
+                    human_pause(0.25, 0.45)
             if composing:
                 closed_since = None
             elif self.platform_id != "okx":
