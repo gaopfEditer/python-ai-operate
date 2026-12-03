@@ -2149,11 +2149,13 @@ class BinanceSquarePublisher:
             href = self._wait_on_site(driver, timeout=18.0)
             logger.info("%s 当前页 %s", self.platform_name, href or "(空)")
             if not self._href_on_site(href):
+                hint = "（未能读取页签地址，可能没切到目标页）" if not href else ""
                 return {
                     "success": False,
-                    "error": f"{self.platform_name}没有打开，当前是 {href or '未知页面'}",
+                    "error": f"{self.platform_name}没有打开，当前是 {href or '未知页面'}{hint}",
                     "steps": steps,
                     "platform": self.platform_id,
+                    "last_url": href or "",
                 }
             steps.append("square")
             human_pause(0.4, 0.8)

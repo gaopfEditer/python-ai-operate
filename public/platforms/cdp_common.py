@@ -488,18 +488,67 @@ def _score_site_tab(tab_url: str, want_url: str) -> int:
     return 40
 
 
-def find_existing_site_tab(driver, url: str) -> Optional[Dict[str, Any]]:
-    """找已打开该网站的页签：精确路径 > 同路径前缀 > 同站点。"""
+def _normalize_target_id(value: str) -> str:
+    """Chrome /json 的 id 常是大写 hex，Selenium 句柄可能是小写或带 CDwindow- 前缀。"""
+    s = str(value or "").strip()
+    low = s.lower()
+    for prefix in ("cdwindow-", "cd_window_"):
+        if low.startswith(prefix):
+            s = s[len(prefix) :]
+            low = s.lower()
+            break
+    return low
+
+
+def _target_ids_equal(handle: str, target_id: str) -> bool:
+    h = _normalize_target_id(handle)
+    t = _normalize_target_id(target_id)
+    if not h or not t:
+        return False
+    if h == t:
+        return True
+    if len(h) >= 16 and len(t) >= 16 and (h.startswith(t[:16]) or t.startswith(h[:16])):
+        return True
+    return False
+
+
+def _switch_to_default_content(driver) -> None:
+    try:
+        driver.switch_to.default_content()
+    except Exception:
+        pass
+
+
+def _switch_to_handle(driver, handle: str) -> bool:
+    if not handle:
+        return False
+    try:
+        with preserve_os_focus():
+            driver.switch_to.window(handle)
+        _switch_to_default_content(driver)
+        return True
+    except Exception:
+        return False
+
+
+def find_existing_site_tabs(driver, url: str) -> List[Dict[str, Any]]:
+    """同站点页签，按路径匹配分，分数从高到低。"""
     url = (url or "").strip()
     if not url:
-        return None
-    best = None
-    best_sc = 0
+        return []
+    scored: List[Tuple[int, Dict[str, Any]]] = []
     for t in _list_page_targets(driver):
         sc = _score_site_tab(str(t.get("url") or ""), url)
-        if sc > best_sc:
-            best, best_sc = t, sc
-    return best if best_sc > 0 else None
+        if sc > 0:
+            scored.append((sc, t))
+    scored.sort(key=lambda item: -item[0])
+    return [t for _, t in scored]
+
+
+def find_existing_site_tab(driver, url: str) -> Optional[Dict[str, Any]]:
+    """找已打开该网站的页签：精确路径 > 同路径前缀 > 同站点。"""
+    tabs = find_existing_site_tabs(driver, url)
+    return tabs[0] if tabs else None
 
 
 def _handle_for_target_id(driver, target_id: str) -> Optional[str]:
@@ -512,9 +561,7 @@ def _handle_for_target_id(driver, target_id: str) -> Optional[str]:
         except Exception:
             handles = []
         for h in handles:
-            if h == tid:
-                return h
-            if len(tid) >= 8 and len(h) >= 8 and (h.startswith(tid[:8]) or tid.startswith(h[:8])):
+            if _target_ids_equal(h, tid):
                 return h
         if attempt == 0:
             time.sleep(0.12)
@@ -526,12 +573,25 @@ def _switch_to_target_id(driver, target_id: str) -> bool:
     handle = _handle_for_target_id(driver, target_id)
     if not handle:
         return False
-    try:
-        with preserve_os_focus():
-            driver.switch_to.window(handle)
-        return True
-    except Exception:
+    return _switch_to_handle(driver, handle)
+
+
+def _switch_selenium_to_url(driver, want_url: str, *, min_score: int = 80) -> bool:
+    """ID 对不上时，按当前句柄逐个读取 href 匹配目标页（不抢焦点）。"""
+    want_url = (want_url or "").strip()
+    if not want_url:
         return False
+    try:
+        handles = list(driver.window_handles or [])
+    except Exception:
+        handles = []
+    for h in handles:
+        if not _switch_to_handle(driver, h):
+            continue
+        cur = current_href(driver)
+        if _score_site_tab(cur, want_url) >= min_score or _urls_match(cur, want_url):
+            return True
+    return False
 
 
 def _switch_selenium_to_target(driver, target: Dict[str, Any]) -> bool:
@@ -539,6 +599,8 @@ def _switch_selenium_to_target(driver, target: Dict[str, Any]) -> bool:
     if tid and _switch_to_target_id(driver, tid):
         return True
     want_url = str(target.get("url") or "")
+    if want_url and _switch_selenium_to_url(driver, want_url, min_score=80):
+        return True
     if not want_url:
         return False
     for t in _http_list_tabs(driver):
@@ -581,14 +643,29 @@ def _create_site_tab(driver, url: str) -> Optional[str]:
     if not url:
         return None
     try:
+        try:
+            before_handles = set(driver.window_handles or [])
+        except Exception:
+            before_handles = set()
         created = driver.execute_cdp_cmd(
             "Target.createTarget",
             {"url": "about:blank", "background": True},
         )
         tid = str(created.get("targetId") or "")
-        if tid and _switch_to_target_id(driver, tid):
+        switched = bool(tid) and _switch_to_target_id(driver, tid)
+        if not switched:
+            try:
+                handles = list(driver.window_handles or [])
+            except Exception:
+                handles = []
+            new_handles = [h for h in handles if h not in before_handles]
+            for h in (new_handles or handles[-1:]):
+                if _switch_to_handle(driver, h):
+                    switched = True
+                    break
+        if switched:
             _navigate_current_tab(driver, url)
-            return tid
+            return tid or current_href(driver) or "created"
     except Exception as exc:
         logger.warning("Target.createTarget 失败: %s", exc)
 
@@ -600,10 +677,9 @@ def _create_site_tab(driver, url: str) -> Optional[str]:
         after = list(driver.window_handles or [])
         new_handles = [h for h in after if h not in before]
         if new_handles:
-            with preserve_os_focus():
-                driver.switch_to.window(new_handles[-1])
-            _navigate_current_tab(driver, url)
-            return new_handles[-1]
+            if _switch_to_handle(driver, new_handles[-1]):
+                _navigate_current_tab(driver, url)
+                return new_handles[-1]
     except Exception as exc:
         logger.warning("window.open 新建页签失败: %s", exc)
     return None
@@ -615,46 +691,85 @@ def open_url_new_tab(driver, url: str) -> None:
 
 
 def current_href(driver) -> str:
-    try:
-        href = driver.execute_script("return String(location.href || '')")
-        if href:
-            return str(href)
-    except Exception:
-        pass
-    try:
-        return str(driver.current_url or "")
-    except Exception:
-        return ""
+    def _read() -> str:
+        try:
+            href = driver.execute_script("return String(location.href || '')")
+            if href:
+                return str(href)
+        except Exception:
+            pass
+        try:
+            return str(driver.current_url or "")
+        except Exception:
+            return ""
 
+    href = _read()
+    if href:
+        return href
+    # 上一平台若停在失效 iframe，切页后仍可能读到空地址
+    _switch_to_default_content(driver)
+    return _read()
 
 def navigate_or_activate(driver, url: str, *, timeout: float = 8.0) -> bool:
     """
     发布导航：
-    1. 在已打开页签中找与目标 URL 同域名的页签，切过去并在该页签内跳转（不占用无关页签）
-    2. 若没有同域名页签，才新建后台页签再打开
-    3. 不调用 Target.activateTarget，尽量避免抢当前前台页签
+    1. 在已打开页签中找与目标 URL 同域名、路径匹配的页签，切过去（必要时在该页签内跳转）
+    2. 句柄对不上或读不到地址时，再按 href 扫描 Selenium 句柄，或试下一同站点页签
+    3. 若没有可切的同路径页签，才新建后台页签再打开（不把行情/跟单页改成发帖页）
+    4. 不调用 Target.activateTarget，尽量避免抢当前前台页签
 
-    返回 True 表示复用了已有同站点页签；False 表示新建了页签。
+    返回 True 表示复用了已有同站点页签；False 表示新建了页签或失败。
     """
     url = (url or "").strip()
     if not url:
         return False
 
-    found = find_existing_site_tab(driver, url)
-    if found:
+    _switch_to_default_content(driver)
+
+    def _landed(cur: str) -> bool:
+        return bool(cur) and (_urls_match(cur, url) or _score_site_tab(cur, url) >= 80)
+
+    candidates = find_existing_site_tabs(driver, url)
+    for found in candidates:
         tid = str(found.get("targetId") or found.get("id") or "")
         old = str(found.get("url") or "")
         if not _switch_selenium_to_target(driver, found):
-            logger.warning("已找到同站点页签 %s (target=%s) 但未能切到 Selenium 句柄", old, tid[:12])
+            logger.warning(
+                "已找到同站点页签 %s (target=%s) 但未能切到 Selenium 句柄",
+                old,
+                tid[:12],
+            )
+            continue
         cur = current_href(driver)
+        if not cur:
+            logger.warning("已切到同站点页签但读不到地址，跳过: %s", old)
+            continue
+        score = _score_site_tab(cur, url)
         if not _urls_match(cur, url):
+            if score < 80:
+                logger.info("同站点但非目标路径，跳过以免占用: %s", cur)
+                continue
             logger.info("复用同站点页签 %s → %s", old, url)
             _navigate_current_tab(driver, url)
+            cur = current_href(driver)
         else:
             logger.info("复用同站点页签（已在目标页）: %s", cur or url)
-        return True
+        if _landed(cur):
+            return True
+        logger.warning("复用页签后仍不在目标路径: %s", cur)
 
-    logger.info("未找到同站点页签，新建页签打开 %s", url)
+    if _switch_selenium_to_url(driver, url, min_score=80):
+        cur = current_href(driver)
+        if not _urls_match(cur, url):
+            logger.info("按句柄扫描复用同站点页签 %s → %s", cur, url)
+            _navigate_current_tab(driver, url)
+            cur = current_href(driver)
+        else:
+            logger.info("按句柄扫描复用同站点页签（已在目标页）: %s", cur or url)
+        if _landed(cur):
+            return True
+
+    logger.info("未找到可切换的同站点页签，新建页签打开 %s", url)
     created = _create_site_tab(driver, url)
     if not created:
         logger.warning("无法新建页签: %s", url)
