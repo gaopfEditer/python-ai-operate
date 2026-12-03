@@ -75,15 +75,9 @@ def preserve_os_focus() -> Iterator[None]:
 
             prev = ctypes.windll.user32.GetForegroundWindow()
         elif sys.platform == "darwin":
-            try:
-                eth = Path(__file__).resolve().parents[2].parent / "auto-deal-eth"
-                if str(eth) not in sys.path:
-                    sys.path.insert(0, str(eth))
-                from binance.cdp_silent import frontmost_unix_pid
+            from utils.macos_focus import frontmost_unix_pid
 
-                prev = frontmost_unix_pid()
-            except Exception:
-                prev = None
+            prev = frontmost_unix_pid()
     except Exception:
         prev = None
     try:
@@ -95,15 +89,36 @@ def preserve_os_focus() -> Iterator[None]:
             try:
                 time.sleep(0.05)
                 if sys.platform == "win32":
-                    import ctypes
+                    from utils.window_focus import set_foreground_hwnd
 
-                    ctypes.windll.user32.SetForegroundWindow(prev)
+                    set_foreground_hwnd(int(prev))
                 elif sys.platform == "darwin":
-                    from binance.cdp_silent import activate_unix_pid
+                    from utils.macos_focus import activate_unix_pid
 
                     activate_unix_pid(int(prev))
             except Exception:
                 pass
+
+
+@contextmanager
+def publish_focus_guard() -> Iterator[None]:
+    """
+    CDP 发布：在必须用 switch_to 等会抬 Chrome 的操作期间守护前台。
+    Windows / macOS 有效；守护的是进入 context 时的前台应用。
+    """
+    if sys.platform == "win32":
+        from utils.window_focus import preserve_foreground
+
+        with preserve_foreground(enabled=True):
+            yield
+        return
+    if sys.platform == "darwin":
+        from utils.macos_focus import preserve_foreground
+
+        with preserve_foreground(enabled=True):
+            yield
+        return
+    yield
 
 
 def _cdp_http_base(debugger_url: str) -> str:
@@ -205,6 +220,12 @@ def invalidate_cdp_driver(debugger_url: str) -> None:
     addr = debugger_url.strip()
     with _CDP_LOCK:
         old = _CDP_POOL.pop(addr, None)
+    try:
+        from public.platforms.cdp_bg_nav import invalidate_background_navigator
+
+        invalidate_background_navigator(addr)
+    except Exception:
+        pass
     if old is None:
         return
     try:
@@ -523,12 +544,103 @@ def _switch_to_handle(driver, handle: str) -> bool:
     if not handle:
         return False
     try:
-        with preserve_os_focus():
-            driver.switch_to.window(handle)
+        with publish_focus_guard():
+            with preserve_os_focus():
+                driver.switch_to.window(handle)
         _switch_to_default_content(driver)
+        try:
+            driver._cdp_active_handle = handle  # type: ignore[attr-defined]
+        except Exception:
+            pass
         return True
     except Exception:
         return False
+
+
+def _tab_url_from_http(target: Dict[str, Any]) -> str:
+    return str(target.get("url") or "")
+
+
+def _navigate_target_background(driver, target_id: str, url: str) -> bool:
+    """对指定 target 后台 Page.navigate，不 switch_to / activateTarget。"""
+    tid = str(target_id or "").strip()
+    target = (url or "").strip()
+    if not tid or not target:
+        return False
+    try:
+        from public.platforms.cdp_bg_nav import get_background_navigator
+
+        nav = get_background_navigator(driver)
+        if nav is None:
+            return False
+        nav.navigate(tid, target)
+        return True
+    except Exception as exc:
+        logger.debug("后台 CDP 导航失败 target=%s: %s", tid[:12], exc)
+        return False
+
+
+def _href_for_target_background(driver, target_id: str) -> str:
+    tid = str(target_id or "").strip()
+    if not tid:
+        return ""
+    try:
+        from public.platforms.cdp_bg_nav import get_background_navigator
+
+        nav = get_background_navigator(driver)
+        if nav is None:
+            return ""
+        return str(nav.href(tid) or "")
+    except Exception:
+        return ""
+
+
+def _wait_target_landed_background(
+    driver, target_id: str, want_url: str, *, timeout: float = 8.0
+) -> str:
+    """轮询 /json 或后台 Runtime，读目标页 href，无需 switch_to。"""
+    want_url = (want_url or "").strip()
+    tid = str(target_id or "").strip()
+    if not tid or not want_url:
+        return ""
+    deadline = time.time() + max(2.0, timeout)
+    last = ""
+    while time.time() < deadline:
+        for t in _http_list_tabs(driver):
+            if not _target_ids_equal(str(t.get("targetId") or t.get("id") or ""), tid):
+                continue
+            last = _tab_url_from_http(t)
+            if on_target_url(last, want_url):
+                return last
+        if not last:
+            last = _href_for_target_background(driver, tid)
+        if on_target_url(last, want_url):
+            return last
+        time.sleep(0.1)
+    return last
+
+
+def _selenium_focus_on_target(driver, target: Dict[str, Any], *, min_score: int = 80) -> bool:
+    """按 /json 命中结果只 switch 一次，避免逐个句柄扫描抢焦点。"""
+    want_url = str(target.get("url") or "")
+    tid = str(target.get("targetId") or target.get("id") or "")
+    if tid and _switch_to_target_id(driver, tid) and current_href(driver):
+        return True
+    if not want_url:
+        return False
+    scored: List[Tuple[int, Dict[str, Any]]] = []
+    for t in _http_list_tabs(driver):
+        turl = _tab_url_from_http(t)
+        sc = _score_site_tab(turl, want_url)
+        if sc >= min_score:
+            scored.append((sc, t))
+    scored.sort(key=lambda x: -x[0])
+    for _, t in scored:
+        tid2 = str(t.get("targetId") or t.get("id") or "")
+        if tid2 and _switch_to_target_id(driver, tid2):
+            if current_href(driver):
+                return True
+    return False
 
 
 def find_existing_site_tabs(driver, url: str) -> List[Dict[str, Any]]:
@@ -577,19 +689,22 @@ def _switch_to_target_id(driver, target_id: str) -> bool:
 
 
 def _switch_selenium_to_url(driver, want_url: str, *, min_score: int = 80) -> bool:
-    """ID 对不上时，按当前句柄逐个读取 href 匹配目标页（不抢焦点）。"""
+    """按 /json 列表匹配目标 URL，只 switch 可读页签（避免逐个句柄抢焦点）。"""
     want_url = (want_url or "").strip()
     if not want_url:
         return False
-    try:
-        handles = list(driver.window_handles or [])
-    except Exception:
-        handles = []
-    for h in handles:
-        if not _switch_to_handle(driver, h):
+    scored: List[Tuple[int, Dict[str, Any]]] = []
+    for t in _http_list_tabs(driver):
+        turl = _tab_url_from_http(t)
+        sc = _score_site_tab(turl, want_url)
+        if sc < min_score and not _urls_match(turl, want_url):
             continue
-        cur = current_href(driver)
-        if _score_site_tab(cur, want_url) >= min_score or _urls_match(cur, want_url):
+        scored.append((sc, t))
+    if not scored:
+        return False
+    scored.sort(key=lambda x: -x[0])
+    for _, t in scored:
+        if _selenium_focus_on_target(driver, t, min_score=min_score) and current_href(driver):
             return True
     return False
 
@@ -613,16 +728,38 @@ def _switch_selenium_to_target(driver, target: Dict[str, Any]) -> bool:
     return False
 
 
-def _navigate_current_tab(driver, url: str) -> None:
-    """只在当前 Selenium 页签跳转，绝不 createTarget / new_window。"""
+def _active_target_id_for_navigate(driver) -> str:
+    try:
+        handle = str(
+            getattr(driver, "_cdp_active_handle", None) or driver.current_window_handle or ""
+        )
+    except Exception:
+        handle = ""
+    if not handle:
+        return ""
+    for t in _http_list_tabs(driver):
+        tid = str(t.get("targetId") or t.get("id") or "")
+        if _target_ids_equal(handle, tid):
+            return tid
+    return handle
+
+
+def _navigate_current_tab(driver, url: str, *, target_id: str = "") -> None:
+    """当前页签跳转：优先后台 target 导航，避免 Selenium 落在错误句柄时误改前台页。"""
     url = (url or "").strip()
     if not url:
         return
+    tid = str(target_id or _active_target_id_for_navigate(driver) or "").strip()
+    if tid and _navigate_target_background(driver, tid, url):
+        _wait_target_landed_background(driver, tid, url, timeout=10.0)
+        return
     try:
-        driver.execute_cdp_cmd("Page.navigate", {"url": url})
+        with publish_focus_guard():
+            driver.execute_cdp_cmd("Page.navigate", {"url": url})
     except Exception:
         try:
-            driver.get(url)
+            with publish_focus_guard():
+                driver.get(url)
         except Exception as e:
             logger.warning("当前页签导航失败: %s", e)
             return
@@ -638,48 +775,41 @@ def _navigate_current_tab(driver, url: str) -> None:
 
 
 def _create_site_tab(driver, url: str) -> Optional[str]:
-    """无同站点页签时新建后台页签并导航；返回 targetId / handle。"""
+    """无同站点页签时新建后台页签并导航；返回 targetId / handle（尽量不 switch_to）。"""
     url = (url or "").strip()
     if not url:
         return None
     try:
-        try:
-            before_handles = set(driver.window_handles or [])
-        except Exception:
-            before_handles = set()
         created = driver.execute_cdp_cmd(
             "Target.createTarget",
             {"url": "about:blank", "background": True},
         )
         tid = str(created.get("targetId") or "")
-        switched = bool(tid) and _switch_to_target_id(driver, tid)
-        if not switched:
-            try:
-                handles = list(driver.window_handles or [])
-            except Exception:
-                handles = []
-            new_handles = [h for h in handles if h not in before_handles]
-            for h in (new_handles or handles[-1:]):
-                if _switch_to_handle(driver, h):
-                    switched = True
-                    break
-        if switched:
-            _navigate_current_tab(driver, url)
-            return tid or current_href(driver) or "created"
+        if tid:
+            if _navigate_target_background(driver, tid, url):
+                landed = _wait_target_landed_background(driver, tid, url, timeout=12.0)
+                if landed:
+                    return tid
+            # 回退：attach 到 Selenium 再导航
+            if _switch_to_target_id(driver, tid):
+                _navigate_current_tab(driver, url, target_id=tid)
+                return tid
     except Exception as exc:
         logger.warning("Target.createTarget 失败: %s", exc)
 
     try:
         before = set(driver.window_handles or [])
-        with preserve_os_focus():
-            driver.execute_script("window.open('about:blank','_blank');")
+        with publish_focus_guard():
+            with preserve_os_focus():
+                driver.execute_script("window.open('about:blank','_blank');")
         time.sleep(0.35)
         after = list(driver.window_handles or [])
         new_handles = [h for h in after if h not in before]
         if new_handles:
-            if _switch_to_handle(driver, new_handles[-1]):
-                _navigate_current_tab(driver, url)
-                return new_handles[-1]
+            hid = new_handles[-1]
+            if _switch_to_handle(driver, hid):
+                _navigate_current_tab(driver, url, target_id=hid)
+                return hid
     except Exception as exc:
         logger.warning("window.open 新建页签失败: %s", exc)
     return None
@@ -733,30 +863,42 @@ def navigate_or_activate(driver, url: str, *, timeout: float = 8.0) -> bool:
     for found in candidates:
         tid = str(found.get("targetId") or found.get("id") or "")
         old = str(found.get("url") or "")
-        if not _switch_selenium_to_target(driver, found):
-            logger.warning(
-                "已找到同站点页签 %s (target=%s) 但未能切到 Selenium 句柄",
-                old,
-                tid[:12],
-            )
-            continue
-        cur = current_href(driver)
-        if not cur:
-            logger.warning("已切到同站点页签但读不到地址，跳过: %s", old)
-            continue
-        score = _score_site_tab(cur, url)
-        if not _urls_match(cur, url):
+        cur_http = old
+        if tid:
+            cur_http = _tab_url_from_http(found) or _href_for_target_background(driver, tid) or old
+        score = _score_site_tab(cur_http, url)
+        if not _urls_match(cur_http, url):
             if score < 80:
-                logger.info("同站点但非目标路径，跳过以免占用: %s", cur)
+                logger.info("同站点但非目标路径，跳过以免占用: %s", cur_http)
                 continue
             logger.info("复用同站点页签 %s → %s", old, url)
-            _navigate_current_tab(driver, url)
-            cur = current_href(driver)
+            if tid and _navigate_target_background(driver, tid, url):
+                cur_http = _wait_target_landed_background(driver, tid, url, timeout=timeout) or cur_http
+            elif not _switch_selenium_to_target(driver, found):
+                logger.warning(
+                    "已找到同站点页签 %s (target=%s) 但未能导航/切句柄",
+                    old,
+                    tid[:12],
+                )
+                continue
+            else:
+                _navigate_current_tab(driver, url, target_id=tid)
+                cur_http = current_href(driver)
         else:
-            logger.info("复用同站点页签（已在目标页）: %s", cur or url)
-        if _landed(cur):
+            logger.info("复用同站点页签（已在目标页）: %s", cur_http or url)
+        if _landed(cur_http):
+            if not _selenium_focus_on_target(driver, found):
+                logger.warning(
+                    "已落在目标站但未能切到 Selenium 句柄: %s",
+                    tid[:12] if tid else "?",
+                )
+                continue
+            cur = current_href(driver)
+            if not cur:
+                logger.warning("已切到同站点页签但读不到地址，跳过: %s", old)
+                continue
             return True
-        logger.warning("复用页签后仍不在目标路径: %s", cur)
+        logger.warning("复用页签后仍不在目标路径: %s", cur_http)
 
     if _switch_selenium_to_url(driver, url, min_score=80):
         cur = current_href(driver)
@@ -774,23 +916,29 @@ def navigate_or_activate(driver, url: str, *, timeout: float = 8.0) -> bool:
     if not created:
         logger.warning("无法新建页签: %s", url)
         return False
+    created_tid = str(created or "")
+    cur = _wait_target_landed_background(
+        driver, created_tid, url, timeout=max(4.0, timeout)
+    )
+    if not _landed(cur):
+        _navigate_target_background(driver, created_tid, url)
+        cur = _wait_target_landed_background(
+            driver, created_tid, url, timeout=max(4.0, timeout)
+        )
     _switch_to_default_content(driver)
+    if _switch_to_target_id(driver, created_tid):
+        if _landed(current_href(driver) or cur):
+            return False
+        _navigate_current_tab(driver, url, target_id=created_tid)
+        if _landed(current_href(driver) or cur):
+            return False
     land_deadline = time.time() + max(4.0, timeout)
     while time.time() < land_deadline:
-        cur = current_href(driver)
-        if _landed(cur):
-            return False
-        time.sleep(0.12)
-    cur = current_href(driver)
-    if not cur:
-        logger.warning("新建页签后仍读不到地址，尝试按句柄扫描同站点页签")
-        if _switch_selenium_to_url(driver, url, min_score=40):
-            _navigate_current_tab(driver, url)
+        if _switch_to_target_id(driver, created_tid):
             cur = current_href(driver)
             if _landed(cur):
                 return False
-    elif not _landed(cur):
-        _navigate_current_tab(driver, url)
+        time.sleep(0.12)
     return False
 
 
@@ -820,41 +968,42 @@ def ensure_site_navigation(
         return False, ""
 
     _switch_to_default_content(driver)
-    navigate_or_activate(driver, url, timeout=navigate_timeout)
+    with publish_focus_guard():
+        navigate_or_activate(driver, url, timeout=navigate_timeout)
 
-    deadline = time.time() + max(6.0, land_timeout)
-    last = ""
-    recovery_at = 0
-    while time.time() < deadline:
-        _switch_to_default_content(driver)
-        last = current_href(driver)
-        if on_target_url(last, url):
-            return True, last
+        deadline = time.time() + max(6.0, land_timeout)
+        last = ""
+        recovery_at = 0
+        while time.time() < deadline:
+            _switch_to_default_content(driver)
+            last = current_href(driver)
+            if on_target_url(last, url):
+                return True, last
 
-        now = time.time()
-        if (not last or not on_target_url(last, url, min_score=40)) and now >= recovery_at:
-            recovery_at = now + 1.2
-            if _switch_selenium_to_url(driver, url, min_score=80):
-                cur = current_href(driver)
-                if cur and not _urls_match(cur, url):
-                    logger.info("恢复导航：句柄扫描到同站点 %s → %s", cur, url)
-                    _navigate_current_tab(driver, url)
-            elif not last:
-                found = find_existing_site_tab(driver, url)
-                if found and _switch_selenium_to_target(driver, found):
+            now = time.time()
+            if (not last or not on_target_url(last, url, min_score=40)) and now >= recovery_at:
+                recovery_at = now + 1.2
+                if _switch_selenium_to_url(driver, url, min_score=80):
                     cur = current_href(driver)
-                    if cur and not on_target_url(cur, url):
+                    if cur and not _urls_match(cur, url):
+                        logger.info("恢复导航：句柄扫描到同站点 %s → %s", cur, url)
                         _navigate_current_tab(driver, url)
-                elif _create_site_tab(driver, url):
+                elif not last:
+                    found = find_existing_site_tab(driver, url)
+                    if found and _switch_selenium_to_target(driver, found):
+                        cur = current_href(driver)
+                        if cur and not on_target_url(cur, url):
+                            _navigate_current_tab(driver, url)
+                    elif _create_site_tab(driver, url):
+                        _navigate_current_tab(driver, url)
+                elif on_target_url(last, url, min_score=40):
                     _navigate_current_tab(driver, url)
-            elif on_target_url(last, url, min_score=40):
-                _navigate_current_tab(driver, url)
 
-        time.sleep(0.32)
+            time.sleep(0.32)
 
-    _switch_to_default_content(driver)
-    last = current_href(driver) or last
-    return on_target_url(last, url), last
+        _switch_to_default_content(driver)
+        last = current_href(driver) or last
+        return on_target_url(last, url), last
 
 
 def wait_landed(
@@ -1444,20 +1593,32 @@ return { ok: !!focused, activeTag: String(ae && ae.tagName || '') };
 
 
 def _activate_driver_tab_for_input(driver) -> None:
-    """写入前短暂激活当前 Selenium 页签（Draft.js 在后台 tab 常吞 Input.insertText）。"""
+    """写入前确保 Selenium 句柄对齐；默认不调用 Target.activateTarget（会抬 OS 窗口）。"""
     try:
         handle = str(driver.current_window_handle or "")
     except Exception:
         handle = ""
     if not handle:
         return
+    allow_activate = os.environ.get("CDP_ACTIVATE_TAB_FOR_INPUT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if not allow_activate:
+        return
     for t in _list_page_targets(driver):
         tid = str(t.get("targetId") or t.get("id") or "")
         if not tid:
             continue
-        if tid == handle or (len(tid) >= 8 and len(handle) >= 8 and (handle.startswith(tid[:8]) or tid.startswith(handle[:8]))):
+        if tid == handle or (
+            len(tid) >= 8
+            and len(handle) >= 8
+            and (handle.startswith(tid[:8]) or tid.startswith(handle[:8]))
+        ):
             try:
-                driver.execute_cdp_cmd("Target.activateTarget", {"targetId": tid})
+                with publish_focus_guard():
+                    driver.execute_cdp_cmd("Target.activateTarget", {"targetId": tid})
                 time.sleep(0.1)
             except Exception:
                 pass
