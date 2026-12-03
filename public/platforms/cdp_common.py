@@ -774,7 +774,87 @@ def navigate_or_activate(driver, url: str, *, timeout: float = 8.0) -> bool:
     if not created:
         logger.warning("无法新建页签: %s", url)
         return False
+    _switch_to_default_content(driver)
+    land_deadline = time.time() + max(4.0, timeout)
+    while time.time() < land_deadline:
+        cur = current_href(driver)
+        if _landed(cur):
+            return False
+        time.sleep(0.12)
+    cur = current_href(driver)
+    if not cur:
+        logger.warning("新建页签后仍读不到地址，尝试按句柄扫描同站点页签")
+        if _switch_selenium_to_url(driver, url, min_score=40):
+            _navigate_current_tab(driver, url)
+            cur = current_href(driver)
+            if _landed(cur):
+                return False
+    elif not _landed(cur):
+        _navigate_current_tab(driver, url)
     return False
+
+
+def on_target_url(href: str, want_url: str, *, min_score: int = 80) -> bool:
+    """当前 href 是否已落在目标 URL（同路径或足够接近的同站点路径）。"""
+    want_url = (want_url or "").strip()
+    if not href or not want_url:
+        return False
+    if _urls_match(href, want_url):
+        return True
+    return _score_site_tab(href, want_url) >= min_score
+
+
+def ensure_site_navigation(
+    driver,
+    url: str,
+    *,
+    navigate_timeout: float = 8.0,
+    land_timeout: float = 20.0,
+) -> Tuple[bool, str]:
+    """
+    多平台共用 WebDriver 时：切到目标站页签并等到可读 href。
+    返回 (是否已在目标站路径, 最后读到的 href)。
+    """
+    url = (url or "").strip()
+    if not url:
+        return False, ""
+
+    _switch_to_default_content(driver)
+    navigate_or_activate(driver, url, timeout=navigate_timeout)
+
+    deadline = time.time() + max(6.0, land_timeout)
+    last = ""
+    recovery_at = 0
+    while time.time() < deadline:
+        _switch_to_default_content(driver)
+        last = current_href(driver)
+        if on_target_url(last, url):
+            return True, last
+
+        now = time.time()
+        if (not last or not on_target_url(last, url, min_score=40)) and now >= recovery_at:
+            recovery_at = now + 1.2
+            if _switch_selenium_to_url(driver, url, min_score=80):
+                cur = current_href(driver)
+                if cur and not _urls_match(cur, url):
+                    logger.info("恢复导航：句柄扫描到同站点 %s → %s", cur, url)
+                    _navigate_current_tab(driver, url)
+            elif not last:
+                found = find_existing_site_tab(driver, url)
+                if found and _switch_selenium_to_target(driver, found):
+                    cur = current_href(driver)
+                    if cur and not on_target_url(cur, url):
+                        _navigate_current_tab(driver, url)
+                elif _create_site_tab(driver, url):
+                    _navigate_current_tab(driver, url)
+            elif on_target_url(last, url, min_score=40):
+                _navigate_current_tab(driver, url)
+
+        time.sleep(0.32)
+
+    _switch_to_default_content(driver)
+    last = current_href(driver) or last
+    return on_target_url(last, url), last
 
 
 def wait_landed(

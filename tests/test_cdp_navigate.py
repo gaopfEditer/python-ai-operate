@@ -125,6 +125,57 @@ class TestHrefOnSite(unittest.TestCase):
         self.assertFalse(bg._href_on_site("https://www.bitget.com/zh-CN/spot/BGBUSDT"))
 
 
+class TestEnsureSiteNavigation(unittest.TestCase):
+    def test_waits_until_new_tab_has_href(self):
+        """新建页签后直到 href 可读且落在目标站才返回成功。"""
+        url = "https://www.binance.com/zh-CN/square"
+        okx = "https://www.okx.com/zh-hans/orbit"
+        okx_tid = "77aa3808a504000077aa3808a5040000"
+        driver = _FakeDriver({okx_tid: okx}, current=okx_tid)
+        tabs = _json_tabs((okx_tid.upper(), okx))
+
+        def _create_then_land(drv, target_url: str):
+            hid = drv._alloc("about:blank")
+            drv.window_handles.append(hid)
+            drv.current_handle = hid
+
+            def delayed_nav(*_a, **_k):
+                drv.urls[drv.current_handle] = target_url
+
+            import threading
+
+            threading.Timer(0.08, delayed_nav).start()
+            return hid
+
+        with mock.patch.object(cdp_common, "_list_page_targets", return_value=tabs), mock.patch.object(
+            cdp_common, "_http_list_tabs", return_value=tabs
+        ), mock.patch.object(cdp_common, "_create_site_tab", side_effect=_create_then_land):
+            ok, href = cdp_common.ensure_site_navigation(
+                driver, url, navigate_timeout=1.0, land_timeout=4.0
+            )
+        self.assertTrue(ok)
+        self.assertIn("/square", href)
+        self.assertNotEqual(driver.current_handle, okx_tid)
+
+    def test_recovers_stuck_on_prior_platform_tab(self):
+        square = "https://www.binance.com/zh-CN/square"
+        okx = "https://www.okx.com/zh-hans/orbit"
+        square_tid = "13a1b4160101abcd13a1b4160101abcd"
+        okx_tid = "77aa3808a504000077aa3808a5040000"
+        driver = _FakeDriver(
+            {okx_tid: okx, square_tid: square},
+            current=okx_tid,
+        )
+        tabs = _json_tabs((square_tid.upper(), square), (okx_tid.upper(), okx))
+        with mock.patch.object(cdp_common, "_list_page_targets", return_value=tabs), mock.patch.object(
+            cdp_common, "_http_list_tabs", return_value=tabs
+        ):
+            ok, href = cdp_common.ensure_site_navigation(driver, square, land_timeout=3.0)
+        self.assertTrue(ok)
+        self.assertEqual(driver.current_handle, square_tid)
+        self.assertIn("/square", href)
+
+
 class TestNavigateOrActivate(unittest.TestCase):
     def test_reuses_tab_when_handle_case_differs(self):
         tid = "13a1b4160101abcd13a1b4160101abcd"
