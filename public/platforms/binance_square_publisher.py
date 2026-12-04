@@ -2147,7 +2147,12 @@ class BinanceSquarePublisher:
             driver = self.driver
             logger.info("%s 打开广场 %s", self.platform_name, self.square_url)
             ok_nav, href = ensure_site_navigation(
-                driver, self.square_url, navigate_timeout=8.0, land_timeout=20.0
+                driver,
+                self.square_url,
+                navigate_timeout=8.0,
+                land_timeout=20.0,
+                for_publish=True,
+                refresh_on_reuse=True,
             )
             if not ok_nav:
                 href = href or self._wait_on_site(driver, timeout=6.0)
@@ -2178,10 +2183,8 @@ class BinanceSquarePublisher:
                 # 币安：广场页上方短文编辑器已是真实发布位置，无需点「发文」开弹窗
                 steps.append("binance_entry")
             elif self.platform_id == "gate":
-                # Gate：https://www.gate.com/zh/post 本身就是发帖页
+                # Gate：https://www.gate.com/zh/post 本身就是发帖页（ensure_site_navigation 已刷新）
                 steps.append("gate_entry")
-                self._reload_gate_post_page(driver)
-                steps.append("gate_reload")
             elif self.platform_id == "bitget":
                 steps.append("bitget_entry")
                 try:
@@ -2207,7 +2210,12 @@ class BinanceSquarePublisher:
                     self._click_compose(driver, steps)
                 for alt in self._alt_square_urls():
                     ensure_site_navigation(
-                        driver, alt, navigate_timeout=6.0, land_timeout=14.0
+                        driver,
+                        alt,
+                        navigate_timeout=6.0,
+                        land_timeout=14.0,
+                        for_publish=True,
+                        refresh_on_reuse=True,
                     )
                     human_pause(1.0, 1.6)
                     if self._wait_for_editor(driver, self.wait_sec):
@@ -3841,17 +3849,11 @@ return {
 
     def _reload_gate_post_page(self, driver) -> None:
         """强制刷新发帖页，避免复用页签时带上上次未清掉的配图/草稿。"""
+        from public.platforms.cdp_common import refresh_publish_tab
+
         url = (self.square_url or "https://www.gate.com/zh/post").split("#")[0].split("?")[0]
-        try:
-            logger.info("%s 刷新发帖页 %s（清除上次残留）", self.platform_name, url)
-            driver.get(url)
-        except Exception as exc:
-            logger.warning("%s driver.get 刷新失败: %s，尝试 refresh", self.platform_name, exc)
-            try:
-                driver.refresh()
-            except Exception:
-                pass
-        human_pause(0.9, 1.5)
+        logger.info("%s 刷新发帖页 %s（清除上次残留）", self.platform_name, url)
+        refresh_publish_tab(driver, url)
         try:
             driver.execute_script(_DISMISS_COOKIE_JS)
         except Exception:

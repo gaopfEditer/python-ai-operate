@@ -143,6 +143,14 @@ class CdpBackgroundNavigator:
         client = self._ensure_client()
         client.call("Page.navigate", {"url": target}, session_id=sid)
 
+    def reload(self, target_id: str) -> None:
+        tid = str(target_id or "").strip()
+        if not tid:
+            return
+        sid = self._attach(tid)
+        client = self._ensure_client()
+        client.call("Page.reload", {}, session_id=sid)
+
     def eval_js(self, target_id: str, script: str, *, timeout: float = 20.0) -> Any:
         src = (script or "").strip()
         if not src:

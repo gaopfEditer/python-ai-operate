@@ -250,6 +250,48 @@ class TestNavigateOrActivate(unittest.TestCase):
         self.assertEqual(driver.urls[okx], "https://www.okx.com/zh-hans/orbit")
         self.assertEqual(driver.created_targets, [])
 
+    def test_publish_reuses_insights_tab_without_new_tab(self):
+        square = "https://www.bitget.com/zh-CN/insights"
+        okx = "https://www.okx.com/zh-hans/orbit"
+        bg_tid = "13a1b4160101abcd13a1b4160101abcd"
+        okx_tid = "77aa3808a504000077aa3808a5040000"
+        driver = _FakeDriver({bg_tid: square, okx_tid: okx}, current=okx_tid)
+        tabs = _json_tabs((bg_tid.upper(), square), (okx_tid.upper(), okx))
+
+        def _fake_refresh(drv, url, *, target_id=""):
+            drv.navigations.append((target_id or drv.current_handle, f"reload:{url}"))
+
+        with mock.patch.object(cdp_common, "_list_page_targets", return_value=tabs), mock.patch.object(
+            cdp_common, "_http_list_tabs", return_value=tabs
+        ), mock.patch.object(cdp_common, "refresh_publish_tab", side_effect=_fake_refresh):
+            reused = cdp_common.navigate_or_activate(
+                driver,
+                square,
+                for_publish=True,
+                refresh_on_reuse=True,
+            )
+        self.assertTrue(reused)
+        self.assertEqual(driver.current_handle, bg_tid)
+        self.assertEqual(driver.created_targets, [])
+
+    def test_publish_does_not_hijack_copy_trading_tab(self):
+        copy_tid = "228a7929dfec0000228a7929dfec0000"
+        okx_tid = "77aa3808a504000077aa3808a5040000"
+        copy_url = "https://www.binance.com/zh-CN/copy-trading/lead-details/5241753281755337728"
+        square = "https://www.binance.com/zh-CN/square"
+        okx = "https://www.okx.com/zh-hans/orbit"
+        driver = _FakeDriver({copy_tid: copy_url, okx_tid: okx}, current=okx_tid)
+        tabs = _json_tabs((copy_tid.upper(), copy_url), (okx_tid.upper(), okx))
+        with mock.patch.object(cdp_common, "_list_page_targets", return_value=tabs), mock.patch.object(
+            cdp_common, "_http_list_tabs", return_value=tabs
+        ):
+            reused = cdp_common.navigate_or_activate(
+                driver, square, for_publish=True, refresh_on_reuse=False
+            )
+        self.assertFalse(reused)
+        self.assertEqual(driver.urls[copy_tid], copy_url)
+        self.assertTrue(driver.created_targets)
+
     def test_does_not_hijack_copy_trading_tab(self):
         copy_tid = "228a7929dfec0000228a7929dfec0000"
         okx_tid = "77aa3808a504000077aa3808a5040000"

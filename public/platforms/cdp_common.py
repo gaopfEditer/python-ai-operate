@@ -509,6 +509,62 @@ def _score_site_tab(tab_url: str, want_url: str) -> int:
     return 40
 
 
+_PUBLISH_TAB_BLOCK = (
+    "/copy-trading/",
+    "/lead-details",
+    "/futures/",
+    "/margin/",
+    "/trade/",
+    "/spot/",
+    "/ventures",
+    "/markets/",
+    "/wallet/",
+)
+
+_PUBLISH_TAB_PREFER = (
+    "/square",
+    "/insights",
+    "/orbit",
+    "/post",
+    "/compose",
+)
+
+
+def _score_publish_tab(tab_url: str, want_url: str) -> int:
+    """发帖导航：可复用同站发帖/广场类页签，禁止占用跟单/交易页。"""
+    if not _same_site(tab_url, want_url):
+        return 0
+    low = (tab_url or "").lower()
+    for blocked in _PUBLISH_TAB_BLOCK:
+        if blocked in low:
+            return 0
+    sc = _score_site_tab(tab_url, want_url)
+    if sc >= 100:
+        return sc
+    if any(p in low for p in _PUBLISH_TAB_PREFER):
+        sc = max(sc, 85)
+    want_low = (want_url or "").lower()
+    if any(p in want_low for p in _PUBLISH_TAB_PREFER):
+        for p in _PUBLISH_TAB_PREFER:
+            if p in low and p in want_low:
+                sc = max(sc, 90)
+    return sc
+
+
+def find_existing_publish_tabs(driver, url: str) -> List[Dict[str, Any]]:
+    """同站点且适合发帖的页签（排除跟单/行情），分数从高到低。"""
+    url = (url or "").strip()
+    if not url:
+        return []
+    scored: List[Tuple[int, Dict[str, Any]]] = []
+    for t in _list_page_targets(driver):
+        sc = _score_publish_tab(str(t.get("url") or ""), url)
+        if sc > 0:
+            scored.append((sc, t))
+    scored.sort(key=lambda item: -item[0])
+    return [t for _, t in scored]
+
+
 def _normalize_target_id(value: str) -> str:
     """Chrome /json 的 id 常是大写 hex，Selenium 句柄可能是小写或带 CDwindow- 前缀。"""
     s = str(value or "").strip()
@@ -688,15 +744,22 @@ def _switch_to_target_id(driver, target_id: str) -> bool:
     return _switch_to_handle(driver, handle)
 
 
-def _switch_selenium_to_url(driver, want_url: str, *, min_score: int = 80) -> bool:
+def _switch_selenium_to_url(
+    driver,
+    want_url: str,
+    *,
+    min_score: int = 80,
+    score_fn=None,
+) -> bool:
     """按 /json 列表匹配目标 URL，只 switch 可读页签（避免逐个句柄抢焦点）。"""
     want_url = (want_url or "").strip()
     if not want_url:
         return False
+    fn = score_fn or _score_site_tab
     scored: List[Tuple[int, Dict[str, Any]]] = []
     for t in _http_list_tabs(driver):
         turl = _tab_url_from_http(t)
-        sc = _score_site_tab(turl, want_url)
+        sc = fn(turl, want_url)
         if sc < min_score and not _urls_match(turl, want_url):
             continue
         scored.append((sc, t))
@@ -820,6 +883,46 @@ def open_url_new_tab(driver, url: str) -> None:
     navigate_or_activate(driver, url)
 
 
+def refresh_publish_tab(driver, url: str = "", *, target_id: str = "") -> None:
+    """复用发帖页签后刷新，避免上次正文/配图残留在编辑区。"""
+    url = (url or "").strip()
+    tid = str(target_id or _active_target_id_for_navigate(driver) or "").strip()
+    logger.info("刷新发帖页签%s", f" → {url}" if url else "")
+    reloaded = False
+    if tid:
+        try:
+            from public.platforms.cdp_bg_nav import get_background_navigator
+
+            nav = get_background_navigator(driver)
+            if nav is not None:
+                nav.reload(tid)
+                reloaded = True
+                if url:
+                    _wait_target_landed_background(driver, tid, url, timeout=10.0)
+        except Exception as exc:
+            logger.debug("后台 Page.reload 失败: %s", exc)
+    if not reloaded:
+        try:
+            with publish_focus_guard():
+                driver.refresh()
+            reloaded = True
+        except Exception as exc:
+            logger.warning("refresh 失败: %s", exc)
+            if url:
+                _navigate_current_tab(driver, url, target_id=tid)
+    human_pause(0.85, 1.35)
+    _switch_to_default_content(driver)
+    if tid and _switch_to_target_id(driver, tid):
+        pass
+    elif url:
+        _switch_selenium_to_url(
+            driver,
+            url,
+            min_score=40,
+            score_fn=_score_publish_tab,
+        )
+
+
 def current_href(driver) -> str:
     def _read() -> str:
         try:
@@ -840,13 +943,22 @@ def current_href(driver) -> str:
     _switch_to_default_content(driver)
     return _read()
 
-def navigate_or_activate(driver, url: str, *, timeout: float = 8.0) -> bool:
+def navigate_or_activate(
+    driver,
+    url: str,
+    *,
+    timeout: float = 8.0,
+    for_publish: bool = False,
+    refresh_on_reuse: bool = False,
+) -> bool:
     """
     发布导航：
     1. 在已打开页签中找与目标 URL 同域名、路径匹配的页签，切过去（必要时在该页签内跳转）
     2. 句柄对不上或读不到地址时，再按 href 扫描 Selenium 句柄，或试下一同站点页签
     3. 若没有可切的同路径页签，才新建后台页签再打开（不把行情/跟单页改成发帖页）
     4. 不调用 Target.activateTarget，尽量避免抢当前前台页签
+    for_publish：优先复用广场/insights/orbit 等发帖页签，不占用跟单详情页；仍无则新建。
+    refresh_on_reuse：复用或切到目标页后先刷新，避免编辑区残留。
 
     返回 True 表示复用了已有同站点页签；False 表示新建了页签或失败。
     """
@@ -855,21 +967,30 @@ def navigate_or_activate(driver, url: str, *, timeout: float = 8.0) -> bool:
         return False
 
     _switch_to_default_content(driver)
+    score_fn = _score_publish_tab if for_publish else _score_site_tab
+    min_path_score = 40 if for_publish else 80
 
     def _landed(cur: str) -> bool:
-        return bool(cur) and (_urls_match(cur, url) or _score_site_tab(cur, url) >= 80)
+        return bool(cur) and (_urls_match(cur, url) or score_fn(cur, url) >= min_path_score)
 
-    candidates = find_existing_site_tabs(driver, url)
+    def _finish_reuse(found: Dict[str, Any], *, navigated: bool) -> bool:
+        tid = str(found.get("targetId") or found.get("id") or "")
+        if refresh_on_reuse and (navigated or for_publish):
+            refresh_publish_tab(driver, url, target_id=tid)
+        return True
+
+    candidates = find_existing_publish_tabs(driver, url) if for_publish else find_existing_site_tabs(driver, url)
     for found in candidates:
         tid = str(found.get("targetId") or found.get("id") or "")
         old = str(found.get("url") or "")
         cur_http = old
         if tid:
             cur_http = _tab_url_from_http(found) or _href_for_target_background(driver, tid) or old
-        score = _score_site_tab(cur_http, url)
+        score = score_fn(cur_http, url)
         if not _urls_match(cur_http, url):
-            if score < 80:
-                logger.info("同站点但非目标路径，跳过以免占用: %s", cur_http)
+            if score < min_path_score:
+                if not for_publish:
+                    logger.info("同站点但非目标路径，跳过以免占用: %s", cur_http)
                 continue
             logger.info("复用同站点页签 %s → %s", old, url)
             if tid and _navigate_target_background(driver, tid, url):
@@ -897,19 +1018,37 @@ def navigate_or_activate(driver, url: str, *, timeout: float = 8.0) -> bool:
             if not cur:
                 logger.warning("已切到同站点页签但读不到地址，跳过: %s", old)
                 continue
-            return True
+            return _finish_reuse(found, navigated=not _urls_match(old, url))
         logger.warning("复用页签后仍不在目标路径: %s", cur_http)
 
-    if _switch_selenium_to_url(driver, url, min_score=80):
+    scan_min = min_path_score if for_publish else 80
+    if _switch_selenium_to_url(driver, url, min_score=scan_min, score_fn=score_fn):
         cur = current_href(driver)
+        navigated = False
         if not _urls_match(cur, url):
             logger.info("按句柄扫描复用同站点页签 %s → %s", cur, url)
             _navigate_current_tab(driver, url)
             cur = current_href(driver)
+            navigated = True
         else:
             logger.info("按句柄扫描复用同站点页签（已在目标页）: %s", cur or url)
         if _landed(cur):
+            if refresh_on_reuse:
+                refresh_publish_tab(driver, url)
             return True
+
+    if for_publish and candidates:
+        logger.warning(
+            "发布：存在 %d 个可发帖同站页签但未能切句柄，不新建重复页签，重试导航 %s",
+            len(candidates),
+            url,
+        )
+        found = candidates[0]
+        tid = str(found.get("targetId") or found.get("id") or "")
+        if tid and _navigate_target_background(driver, tid, url):
+            _wait_target_landed_background(driver, tid, url, timeout=max(4.0, timeout))
+            if _switch_to_target_id(driver, tid) and _landed(current_href(driver)):
+                return _finish_reuse(found, navigated=True)
 
     logger.info("未找到可切换的同站点页签，新建页签打开 %s", url)
     created = _create_site_tab(driver, url)
@@ -958,6 +1097,8 @@ def ensure_site_navigation(
     *,
     navigate_timeout: float = 8.0,
     land_timeout: float = 20.0,
+    for_publish: bool = False,
+    refresh_on_reuse: bool = False,
 ) -> Tuple[bool, str]:
     """
     多平台共用 WebDriver 时：切到目标站页签并等到可读 href。
@@ -969,11 +1110,19 @@ def ensure_site_navigation(
 
     _switch_to_default_content(driver)
     with publish_focus_guard():
-        navigate_or_activate(driver, url, timeout=navigate_timeout)
+        navigate_or_activate(
+            driver,
+            url,
+            timeout=navigate_timeout,
+            for_publish=for_publish,
+            refresh_on_reuse=refresh_on_reuse,
+        )
 
         deadline = time.time() + max(6.0, land_timeout)
         last = ""
         recovery_at = 0
+        min_recover = 40 if for_publish else 80
+        find_tab = find_existing_publish_tabs if for_publish else find_existing_site_tabs
         while time.time() < deadline:
             _switch_to_default_content(driver)
             last = current_href(driver)
@@ -983,18 +1132,24 @@ def ensure_site_navigation(
             now = time.time()
             if (not last or not on_target_url(last, url, min_score=40)) and now >= recovery_at:
                 recovery_at = now + 1.2
-                if _switch_selenium_to_url(driver, url, min_score=80):
+                if _switch_selenium_to_url(
+                    driver,
+                    url,
+                    min_score=min_recover,
+                    score_fn=_score_publish_tab if for_publish else _score_site_tab,
+                ):
                     cur = current_href(driver)
                     if cur and not _urls_match(cur, url):
                         logger.info("恢复导航：句柄扫描到同站点 %s → %s", cur, url)
                         _navigate_current_tab(driver, url)
                 elif not last:
-                    found = find_existing_site_tab(driver, url)
+                    tabs = find_tab(driver, url)
+                    found = tabs[0] if tabs else None
                     if found and _switch_selenium_to_target(driver, found):
                         cur = current_href(driver)
                         if cur and not on_target_url(cur, url):
                             _navigate_current_tab(driver, url)
-                    elif _create_site_tab(driver, url):
+                    elif not tabs and _create_site_tab(driver, url):
                         _navigate_current_tab(driver, url)
                 elif on_target_url(last, url, min_score=40):
                     _navigate_current_tab(driver, url)

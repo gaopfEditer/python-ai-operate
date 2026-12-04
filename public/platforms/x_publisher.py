@@ -75,7 +75,12 @@ class XPublisher:
                     invalidate_cdp_driver(self.debugger_url)
                     raise
             driver = self.driver
-            navigate_or_activate(driver, self.compose_url)
+            navigate_or_activate(
+                driver,
+                self.compose_url,
+                for_publish=True,
+                refresh_on_reuse=True,
+            )
             href = wait_landed(
                 driver, hosts=("x.com", "twitter.com"), timeout=18.0
             )

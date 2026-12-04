@@ -12,7 +12,7 @@ persist_cards: true
 push_enabled: false
 use_order_api: true
 backfill_max_records_per_lead: 950
-last_crawl_at: '2026-12-04T08:35:29+08:00'
+last_crawl_at: '2026-12-04T22:49:46+08:00'
 leads:
 - id: '5230099962881911809'
   name: IMPERIAL TRADE

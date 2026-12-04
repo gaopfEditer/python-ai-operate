@@ -160,7 +160,8 @@ def fetch_lead_records_bapi(
     api_total = 0
     page_size = min(50, max(20, min(50, int(max_items))))
     want_pages = (int(max_items) + page_size - 1) // page_size + 2
-    max_pages = max(8, min(120, want_pages))
+    # 200 pages * 50 = 10000, enough for current API totals (~3000).
+    max_pages = max(8, min(200, want_pages))
     since_ms = 0
     if since is not None:
         dt = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
@@ -182,7 +183,10 @@ def fetch_lead_records_bapi(
 
     while len(merged) < max_items and step < max_pages:
         step += 1
-        page_number = 1 if step == 1 else 2
+        # 该接口用递增 pageNumber、不带 indexValue 才能翻到后续页。
+        # 使用 indexValue 且固定 pageNumber=2 时，部分账号第二页会返回空列表，
+        # 导致未达 API total 就提前结束。
+        page_number = step
         chunk: List[Dict[str, Any]] = []
         last_err: Optional[Exception] = None
         prev_index = index_value
@@ -192,13 +196,13 @@ def fetch_lead_records_bapi(
                     pid,
                     page_number=page_number,
                     page_size=page_size,
-                    index_value=index_value if step > 1 else None,
+                    index_value=None,
                     referer=ref,
                 )
                 if total > 0:
                     api_total = max(api_total, int(total))
                     cap = (api_total + page_size - 1) // page_size + 1
-                    max_pages = max(max_pages, min(120, cap))
+                    max_pages = max(max_pages, min(200, cap))
                 if new_index is not None:
                     index_value = new_index
                 last_err = None
@@ -233,13 +237,13 @@ def fetch_lead_records_bapi(
             if step > 1 and merged and step < max_pages:
                 for empty_try in range(3):
                     time.sleep(5.0 + empty_try * 2.0)
-                    for alt_pn in (2, 3):
+                    for alt_pn in (page_number,):
                         try:
                             chunk, new_index, total = fetch_order_history_page(
                                 pid,
                                 page_number=alt_pn,
                                 page_size=page_size,
-                                index_value=index_value,
+                                index_value=None,
                                 referer=ref,
                             )
                             if chunk:
