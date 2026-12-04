@@ -12,6 +12,7 @@ BACKFILL_RANGE_LABELS = {
     "last_2w": "两周内",
     "last_30d": "近30天",
     "last_90d": "近90天",
+    "last_180d": "近180天",
     "this_week": "本周",
     "this_month": "本月",
     "this_quarter": "本季度",
@@ -71,6 +72,8 @@ def resolve_backfill_since(
         since = now - timedelta(days=30)
     elif key == "last_90d":
         since = now - timedelta(days=90)
+    elif key == "last_180d":
+        since = now - timedelta(days=180)
     elif key == "this_week":
         since = (now - timedelta(days=now.weekday())).replace(
             hour=0, minute=0, second=0, microsecond=0

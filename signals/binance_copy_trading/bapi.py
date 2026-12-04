@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Optional
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -154,30 +155,107 @@ def fetch_lead_records_bapi(
     pid = _lead_portfolio_id(lead)
     ref = _lead_referer(lead)
     merged: List[Dict[str, Any]] = []
-    page = 1
+    step = 0
     index_value = None
+    api_total = 0
     page_size = min(50, max(20, min(50, int(max_items))))
-    max_pages = max(8, min(80, (int(max_items) + page_size - 1) // page_size + 2))
+    want_pages = (int(max_items) + page_size - 1) // page_size + 2
+    max_pages = max(8, min(120, want_pages))
     since_ms = 0
     if since is not None:
         dt = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
         since_ms = int(dt.timestamp() * 1000)
-    while len(merged) < max_items and page <= max_pages:
-        try:
-            chunk, index_value, total = fetch_order_history_page(
-                pid,
-                page_number=page,
-                page_size=page_size,
-                index_value=index_value if page > 1 else None,
-                referer=ref,
-            )
-        except Exception as e:
-            if merged:
-                _log(progress, f"  bapi 分页中断（已 {len(merged)} 条）: {e}")
+
+    def _is_rate_limited(exc: Exception) -> bool:
+        msg = str(exc)
+        low = msg.lower()
+        return (
+            "正忙" in msg
+            or "busy" in low
+            or "try again" in low
+            or "too many" in low
+            or "429" in msg
+            or "connection refused" in low
+            or "connection reset" in low
+            or "timed out" in low
+        )
+
+    while len(merged) < max_items and step < max_pages:
+        step += 1
+        page_number = 1 if step == 1 else 2
+        chunk: List[Dict[str, Any]] = []
+        last_err: Optional[Exception] = None
+        prev_index = index_value
+        for attempt in range(12):
+            try:
+                chunk, new_index, total = fetch_order_history_page(
+                    pid,
+                    page_number=page_number,
+                    page_size=page_size,
+                    index_value=index_value if step > 1 else None,
+                    referer=ref,
+                )
+                if total > 0:
+                    api_total = max(api_total, int(total))
+                    cap = (api_total + page_size - 1) // page_size + 1
+                    max_pages = max(max_pages, min(120, cap))
+                if new_index is not None:
+                    index_value = new_index
+                last_err = None
                 break
-            raise
-        if not chunk:
+            except Exception as e:
+                last_err = e
+                if _is_rate_limited(e) and attempt < 11:
+                    wait = 3.0 + attempt * 2.5
+                    _log(
+                        progress,
+                        f"  bapi 限流，{wait:.0f}s 后重试游标页 {step}"
+                        f"（{attempt + 1}/12，已 {len(merged)} 条"
+                        f"{f' / 共约 {api_total}' if api_total else ''}）…",
+                    )
+                    time.sleep(wait)
+                    continue
+                if merged and _is_rate_limited(e):
+                    _log(
+                        progress,
+                        f"  bapi 游标页 {step} 仍限流，暂停 20s 后再试（已 {len(merged)} 条）…",
+                    )
+                    time.sleep(20.0)
+                    continue
+                if merged:
+                    _log(progress, f"  bapi 分页中断（已 {len(merged)} 条）: {e}")
+                    chunk = []
+                    break
+                raise
+        if last_err and not chunk:
             break
+        if not chunk:
+            if step > 1 and merged and step < max_pages:
+                for empty_try in range(3):
+                    time.sleep(5.0 + empty_try * 2.0)
+                    for alt_pn in (2, 3):
+                        try:
+                            chunk, new_index, total = fetch_order_history_page(
+                                pid,
+                                page_number=alt_pn,
+                                page_size=page_size,
+                                index_value=index_value,
+                                referer=ref,
+                            )
+                            if chunk:
+                                if new_index is not None:
+                                    index_value = new_index
+                                _log(
+                                    progress,
+                                    f"  bapi 空页恢复 · pn={alt_pn} +{len(chunk)} 条",
+                                )
+                                break
+                        except Exception:
+                            continue
+                    if chunk:
+                        break
+            if not chunk:
+                break
         oldest_ms = 0
         for row in chunk:
             raw = order_row_to_raw_record(row)
@@ -194,10 +272,11 @@ def fetch_lead_records_bapi(
                 break
         if since_ms and oldest_ms and oldest_ms < since_ms:
             break
-        if len(chunk) < page_size:
+        if len(chunk) < page_size and step > 1 and index_value == prev_index:
             break
-        page += 1
-    _log(progress, f"  bapi 订单历史 {len(merged)} 条（portfolioId={pid}）")
+        time.sleep(3.0)
+    extra = f" · API total≈{api_total}" if api_total else ""
+    _log(progress, f"  bapi 订单历史 {len(merged)} 条（portfolioId={pid}{extra}）")
     return merged[:max_items]
 
 

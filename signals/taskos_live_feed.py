@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE = "http://127.0.0.1:3852"
 TIMEOUT_S = 4.0
+_COLLECT_UI_BASE = ""
+_COLLECT_DEBOUNCE_S = 45.0
+_collect_sync_lock = threading.Lock()
+_collect_sync_scheduled = False
 
 
 def _feed_base() -> str:
@@ -24,6 +28,48 @@ def _feed_base() -> str:
         or DEFAULT_BASE
     )
     return raw.rstrip("/") or DEFAULT_BASE
+
+
+def _collect_ui_base() -> str:
+    global _COLLECT_UI_BASE
+    if not _COLLECT_UI_BASE:
+        _COLLECT_UI_BASE = (
+            os.environ.get("COLLECTOR_UI_BASE_URL", "").strip()
+            or f"http://127.0.0.1:{os.environ.get('COLLECTOR_UI_PORT', '3851').strip() or '3851'}"
+        ).rstrip("/")
+    return _COLLECT_UI_BASE
+
+
+def _schedule_collect_copy_sig_sync() -> None:
+    """Operate 新带单卡后防抖刷新 collect:ui → binance-copy-sig（show/rank）。"""
+    global _collect_sync_scheduled
+
+    def _post() -> None:
+        global _collect_sync_scheduled
+        url = f"{_collect_ui_base()}/api/kolvip/sig/sync"
+        body = json.dumps(
+            {"sources": {"kolvip": False, "copy": True, "telegram": False}},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                resp.read()
+        except Exception:
+            pass
+        with _collect_sync_lock:
+            _collect_sync_scheduled = False
+
+    with _collect_sync_lock:
+        if _collect_sync_scheduled:
+            return
+        _collect_sync_scheduled = True
+    threading.Timer(_COLLECT_DEBOUNCE_S, _post).start()
 
 
 def _feed_token() -> str:
@@ -95,5 +141,8 @@ def push_operate_cards(
             name="taskos-live-feed-push",
             daemon=True,
         ).start()
+        _schedule_collect_copy_sig_sync()
         return {"ok": True, "queued": len(batch)}
-    return _post_sync(batch)
+    out = _post_sync(batch)
+    _schedule_collect_copy_sig_sync()
+    return out

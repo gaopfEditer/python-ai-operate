@@ -211,6 +211,75 @@ def enrich_copy_cards_with_settlement(
     return items
 
 
+def _lead_id_from_card(card: Dict[str, Any]) -> str:
+    h = str(card.get("user_handle") or "")
+    if h.startswith("copy-"):
+        return h[5:]
+    lid = str(card.get("list_id") or "")
+    if lid.startswith("binance:copy:"):
+        return lid.split(":", 2)[-1]
+    return ""
+
+
+def trips_for_state_summary(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    榜单/round_trip_summary 用回合：折叠开平后每张结算卡一条，避免加减仓栈配对虚增笔数。
+    """
+    copy_cards = [dict(c) for c in cards if isinstance(c, dict) and _is_copy_card(c)]
+    if not copy_cards:
+        return []
+    enriched = enrich_copy_cards_with_settlement(copy_cards, pairing_pool=copy_cards)
+    collapsed = collapse_copy_settled_round_cards(enriched, lookup_pool=copy_cards)
+    out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for c in collapsed:
+        st = (c.get("signal") or {}).get("copy_settlement") or {}
+        if not isinstance(st, dict) or st.get("status") != "settled":
+            continue
+        if str(st.get("role") or "") == "open":
+            continue
+        lid = _lead_id_from_card(c)
+        if not lid:
+            continue
+        tid = str(c.get("tweet_id") or "")
+        key = tid or f"{st.get('open_content_id')}:{st.get('close_content_id')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        sig = c.get("signal") if isinstance(c.get("signal"), dict) else {}
+        legs = sig.get("copy_round_legs") if isinstance(sig.get("copy_round_legs"), dict) else {}
+        path = sig.get("copy_path") if isinstance(sig.get("copy_path"), dict) else {}
+        pnl = st.get("pnl_pct")
+        if pnl is None:
+            pnl = legs.get("pnl_pct")
+        ps: Dict[str, Any] = {}
+        if path.get("ok"):
+            ps = {
+                "ok": True,
+                "actual_r": path.get("actual_r"),
+                "net_u_5margin": path.get("net_u_5margin"),
+            }
+        elif st.get("actual_r") is not None:
+            ps = {"ok": True, "actual_r": st.get("actual_r"), "net_u_5margin": st.get("net_u_5")}
+        out.append(
+            {
+                "lead_id": lid,
+                "kol_name": str(c.get("author") or ""),
+                "symbol": str(st.get("symbol") or legs.get("symbol") or _symbol(card_to_pair_record(c))),
+                "side": st.get("side"),
+                "entry_px": st.get("entry_px") or legs.get("entry_px"),
+                "exit_px": st.get("exit_px") or legs.get("exit_px"),
+                "actual_pnl_pct": pnl,
+                "open_time_label": str(st.get("open_time") or legs.get("open_time") or ""),
+                "close_time_label": str(st.get("close_time") or legs.get("close_time") or ""),
+                "path_stats": ps,
+                "open_content_id": st.get("open_content_id"),
+                "close_content_id": st.get("close_content_id") or tid,
+            }
+        )
+    return out
+
+
 def collapse_copy_settled_round_cards(
     items: List[Dict[str, Any]],
     *,

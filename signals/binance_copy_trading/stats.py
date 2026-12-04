@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from signals.backfill_range import resolve_backfill_since
 
-_SUMMARY_RANGES = frozenset({"last_7d", "last_30d", "last_90d"})
+_SUMMARY_RANGES = frozenset({"last_7d", "last_30d", "last_90d", "last_180d"})
 _DEFAULT_SUMMARY_RANGE = "last_30d"
 
 

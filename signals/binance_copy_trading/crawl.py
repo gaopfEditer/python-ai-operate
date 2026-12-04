@@ -310,6 +310,23 @@ def run_copy_trading_fetch(
                 )
             _log(progress, f"  抽到 {len(chunk)} 条")
             all_rows.extend(chunk)
+            if (
+                not realtime_incremental
+                and api_primary
+                and len(chunk) < max_n
+                and len(chunk) > 0
+            ):
+                if _env_flag("BINANCE_COPY_API_ONLY"):
+                    _log(
+                        progress,
+                        f"  bapi 未拉满（{len(chunk)}/{max_n}），API_ONLY 跳过 CDP",
+                    )
+                else:
+                    use_cdp = True
+                    _log(
+                        progress,
+                        f"  bapi 未拉满（{len(chunk)}/{max_n}），将 CDP 滚动补全历史…",
+                    )
         if use_cdp and not all_rows:
             _log(progress, "带单：bapi 无数据或失败，回退 CDP 滚动…")
         elif api_primary and not use_cdp:
@@ -388,12 +405,21 @@ def run_copy_trading_fetch(
         from signals.binance_copy_trading.round_trips import pair_round_trips
         from signals.binance_copy_trading.settlement import apply_settlement_to_records
 
-        _log(progress, "配对开/平仓并计算 5m 止盈止损路径…")
+        skip_path = _env_flag("BINANCE_COPY_SKIP_PATH")
+        if skip_path:
+            _log(progress, "配对开/平仓（跳过 5m 路径统计，快速入库）…")
+        else:
+            _log(progress, "配对开/平仓并计算 5m 止盈止损路径…")
         backfill_trips = pair_round_trips(merged)
-        backfill_trips = attach_path_stats_to_trips(backfill_trips, progress=progress)
+        if not skip_path:
+            backfill_trips = attach_path_stats_to_trips(backfill_trips, progress=progress)
         apply_settlement_to_records(backfill_trips, records=preview_source)
         ok_n = sum(1 for t in backfill_trips if (t.get("path_stats") or {}).get("ok"))
-        _log(progress, f"回合 {len(backfill_trips)} 笔 · 路径可算 {ok_n} 笔")
+        _log(
+            progress,
+            f"回合 {len(backfill_trips)} 笔"
+            + (f" · 路径可算 {ok_n} 笔" if not skip_path else " · 路径统计已跳过"),
+        )
     elif realtime_incremental and preview_source:
         from signals.binance_copy_trading.round_trips import pair_round_trips
         from signals.binance_copy_trading.settlement import apply_settlement_to_records
@@ -454,10 +480,20 @@ def run_copy_trading_fetch(
                 "path_stats", "close_content_id",
             )}
             by_lead.setdefault(lid, []).append(slim)
+        prev_trips = st.get("backfill_round_trips")
+        prev_by = (
+            prev_trips.get("by_lead")
+            if isinstance(prev_trips, dict) and isinstance(prev_trips.get("by_lead"), dict)
+            else {}
+        )
+        merged_by = {str(k): list(v) if isinstance(v, list) else [] for k, v in prev_by.items()}
+        for lid, trips in by_lead.items():
+            merged_by[str(lid)] = trips
+        trip_count = sum(len(v) for v in merged_by.values())
         st["backfill_round_trips"] = {
             "range": backfill_rk,
-            "trip_count": len(backfill_trips),
-            "by_lead": by_lead,
+            "trip_count": trip_count,
+            "by_lead": merged_by,
             "updated_at": st["last_run_at"],
         }
     if do_persist:
