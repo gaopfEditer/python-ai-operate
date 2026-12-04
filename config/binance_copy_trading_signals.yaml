@@ -19,6 +19,8 @@ leads:
   tip1: 15years of experience in forex & crypto trading.focus on risk management and
     protect the money, Trader also need rest to avoid over thinking, don't be greedy.
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5230099962881911809
+  favorite: true
+  autotrade: true
   enabled: true
 - id: '5221328836951983617'
   name: Eth孙满仓
