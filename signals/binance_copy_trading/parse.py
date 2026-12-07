@@ -75,7 +75,58 @@ def extract_coins(body: str) -> List[str]:
     return coins
 
 
+def _record_symbol_key(record: Dict[str, Any]) -> str:
+    sym = str(record.get("bapi_symbol") or "").strip().upper()
+    if sym:
+        return sym
+    body = str(record.get("body") or "")
+    action = str(record.get("action_type") or "")
+    coins = extract_coins(body + " " + action)
+    return symbol_usdt(coins).upper()
+
+
+def _bapi_order_ms(record: Dict[str, Any]) -> Optional[int]:
+    raw = record.get("bapi_order_time")
+    try:
+        n = int(raw)
+        if n < 10_000_000_000:
+            n *= 1000
+        return n
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_time_ms_for_id(record: Dict[str, Any]) -> Optional[int]:
+    ms = _bapi_order_ms(record)
+    if ms is not None:
+        return ms
+    dt = parse_time_label(str(record.get("time_label") or ""))
+    if dt is not None:
+        return int(dt.timestamp() * 1000)
+    return None
+
+
 def record_content_id(lead_id: str, record: Dict[str, Any]) -> str:
+    """Stable id: lead + order time ms + action + symbol — not body text."""
+    sym = _record_symbol_key(record)
+    act = str(record.get("action_type") or "").strip()
+    ms = _record_time_ms_for_id(record)
+    if ms is not None:
+        raw = f"{lead_id}|{ms}|{act}|{sym}"
+    else:
+        raw = "|".join(
+            [
+                str(lead_id),
+                str(record.get("time_label") or "").strip(),
+                act,
+                sym,
+            ]
+        )
+    return hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:20]
+
+
+def record_content_id_legacy(lead_id: str, record: Dict[str, Any]) -> str:
+    """Pre-fix id (body prefix); used to merge into existing SQLite cards."""
     raw = "|".join(
         [
             str(lead_id),
@@ -87,9 +138,92 @@ def record_content_id(lead_id: str, record: Dict[str, Any]) -> str:
     return hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:20]
 
 
+def record_content_id_candidates(lead_id: str, record: Dict[str, Any]) -> List[str]:
+    primary = record_content_id(lead_id, record)
+    legacy = record_content_id_legacy(lead_id, record)
+    if legacy == primary:
+        return [primary]
+    return [primary, legacy]
+
+
 def _normalize_notional(raw: str) -> str:
     text = str(raw or "").replace(",", "").strip()
     return text
+
+
+def _positive_float(val: Any) -> Optional[float]:
+    try:
+        n = float(val)
+    except (TypeError, ValueError):
+        return None
+    if n <= 0:
+        return None
+    return n
+
+
+def _format_entry_px(val: float) -> str:
+    text = f"{val:.10g}"
+    return text
+
+
+def structured_fill_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Real fill average/qty from BAPI fields or body 「均价」.
+    Never treats 0 or missing as a fill.
+    """
+    body = str(record.get("body") or "")
+    avg = _positive_float(record.get("bapi_avg_price"))
+    qty_raw = record.get("bapi_executed_qty")
+    qty: Optional[float] = None
+    try:
+        if qty_raw is not None and str(qty_raw).strip() != "":
+            q = float(qty_raw)
+            if q > 0:
+                qty = q
+    except (TypeError, ValueError):
+        qty = None
+    kind = ""
+    if avg is None:
+        m = _AVG_PRICE_RE.search(body)
+        if m:
+            avg = _positive_float(m.group(1))
+    if avg is not None:
+        kind = "fill_avg"
+    entry = _format_entry_px(avg) if avg is not None else ""
+    entries: List[str] = [entry] if entry else []
+    notional = ""
+    if avg is not None and qty is not None:
+        notional = _normalize_notional(f"{avg * qty:.8g}")
+    if not notional:
+        notional_m = _NOTIONAL_RE.search(body)
+        notional = _normalize_notional(notional_m.group(1) if notional_m else "")
+    out: Dict[str, Any] = {
+        "entry": entry,
+        "entries": entries,
+        "notional_usdt": notional,
+    }
+    if kind:
+        out["entry_px_kind"] = kind
+    if avg is not None:
+        out["fill_avg_px"] = avg
+    if qty is not None:
+        out["fill_executed_qty"] = qty
+    return out
+
+
+def record_has_fill_entry(record: Dict[str, Any]) -> bool:
+    sig = record.get("signal") if isinstance(record.get("signal"), dict) else {}
+    if str(sig.get("entry") or "").strip():
+        return True
+    fill = structured_fill_from_record(record)
+    return bool(str(fill.get("entry") or "").strip())
+
+
+def is_open_copy_action(record: Dict[str, Any]) -> bool:
+    act = str(record.get("action_type") or "").strip()
+    if act in ("开多", "开空", "买入"):
+        return True
+    return "开" in act and act not in ("平多", "平空", "卖出")
 
 
 def symbol_usdt(coins: List[str]) -> str:
@@ -106,16 +240,15 @@ def record_to_signal(record: Dict[str, Any]) -> Dict[str, Any]:
     action = str(record.get("action_type") or "")
     direction = normalize_direction(action_to_direction(action))
     coins = extract_coins(body + " " + action)
-    avg_m = _AVG_PRICE_RE.search(body)
-    entry = avg_m.group(1) if avg_m else ""
-    notional_m = _NOTIONAL_RE.search(body)
-    notional = _normalize_notional(notional_m.group(1) if notional_m else "")
-    sym = symbol_usdt(coins)
-    return {
+    fill = structured_fill_from_record(record)
+    entry = str(fill.get("entry") or "")
+    notional = str(fill.get("notional_usdt") or "")
+    sym = symbol_usdt(coins) or _record_symbol_key(record)
+    sig: Dict[str, Any] = {
         "coins": coins,
         "direction": direction,
         "entry": entry,
-        "entries": [entry] if entry else [],
+        "entries": list(fill.get("entries") or ([] if not entry else [entry])),
         "notional_usdt": notional,
         "symbol_pair": sym,
         "provider": "heuristic",
@@ -123,6 +256,23 @@ def record_to_signal(record: Dict[str, Any]) -> Dict[str, Any]:
         "raw_action": action,
         "summary": "",
     }
+    if fill.get("entry_px_kind"):
+        sig["entry_px_kind"] = fill["entry_px_kind"]
+    if fill.get("fill_avg_px") is not None:
+        sig["fill_avg_px"] = fill["fill_avg_px"]
+    if fill.get("fill_executed_qty") is not None:
+        sig["fill_executed_qty"] = fill["fill_executed_qty"]
+    return sig
+
+
+def refresh_record_signal(record: Dict[str, Any]) -> None:
+    """Recompute signal + blurb after bapi fill backfill."""
+    row = record
+    row["signal"] = record_to_signal(row)
+    blurb = format_copy_trade_blurb(row)
+    row["display_blurb"] = blurb
+    if isinstance(row.get("signal"), dict):
+        row["signal"]["summary"] = blurb
 
 
 def format_copy_trade_blurb(record: Dict[str, Any]) -> str:
@@ -169,6 +319,7 @@ def enrich_record(lead: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, Any]:
     if row.get("bapi_order_time") is not None:
         row["bapi_order_time"] = row.get("bapi_order_time")
     row["content_id"] = record_content_id(lead_id, row)
+    row["legacy_content_id"] = record_content_id_legacy(lead_id, row)
     row["signal"] = record_to_signal(row)
     blurb = format_copy_trade_blurb(row)
     row["display_blurb"] = blurb

@@ -94,12 +94,20 @@ def order_row_to_raw_record(row: Dict[str, Any]) -> Dict[str, Any]:
         qty = float(row.get("executedQty") or 0)
     except (TypeError, ValueError):
         qty = 0.0
-    notional = avg * qty
+    notional = avg * qty if avg > 0 and qty > 0 else 0.0
     ts = row.get("orderUpdateTime") or row.get("orderTime")
-    body = (
-        f"以均价为{avg}USDT {verb}{sym}永续合约 ，"
-        f"成交数量为 {qty:g}{base}，总价值为 {notional:.8g}USDT 。"
-    )
+    if avg > 0:
+        body = (
+            f"以均价为{avg}USDT {verb}{sym}永续合约 ，"
+            f"成交数量为 {qty:g}{base}，总价值为 {notional:.8g}USDT 。"
+        )
+    else:
+        body = f"{verb}{sym}永续合约 ，成交数量为 {qty:g}{base} 。"
+        if notional > 0:
+            body = (
+                f"{verb}{sym}永续合约 ，"
+                f"成交数量为 {qty:g}{base}，总价值为 {notional:.8g}USDT 。"
+            )
     out: Dict[str, Any] = {
         "time_label": ms_to_time_label(ts),
         "action_type": action,
@@ -107,6 +115,8 @@ def order_row_to_raw_record(row: Dict[str, Any]) -> Dict[str, Any]:
         "fetch_source": FETCH_COOKIE_API,
         "bapi_order_time": ts,
         "bapi_symbol": sym,
+        "bapi_avg_price": avg,
+        "bapi_executed_qty": qty,
     }
     if row.get("totalPnl") not in (None, ""):
         out["bapi_total_pnl"] = row.get("totalPnl")

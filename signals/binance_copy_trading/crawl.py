@@ -375,6 +375,21 @@ def run_copy_trading_fetch(
                 _log(progress, f"  抽到 {len(chunk)} 条")
                 all_rows.extend(chunk)
 
+    from signals.binance_copy_trading.fill_backfill import (
+        apply_bapi_fills_to_records,
+        backfill_open_entries_from_bapi,
+    )
+
+    if all_rows:
+        apply_bapi_fills_to_records(all_rows, all_rows)
+        backfill_open_entries_from_bapi(
+            all_rows,
+            leads,
+            max_items=max_n,
+            debugger_url=dbg,
+            progress=progress,
+        )
+
     window_hours = float(cutoff_hours or cfg.get("cycle_cutoff_hours") or 24)
     if realtime_incremental:
         hours = window_hours

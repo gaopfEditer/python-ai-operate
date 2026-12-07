@@ -35,9 +35,21 @@ def _side_from_open(action: str) -> str:
 def _entry_px(rec: Dict[str, Any]) -> float:
     sig = rec.get("signal") if isinstance(rec.get("signal"), dict) else {}
     try:
-        return float(sig.get("entry") or 0)
+        v = float(sig.get("entry") or 0)
     except (TypeError, ValueError):
-        return 0.0
+        v = 0.0
+    if v <= 0 and sig.get("fill_avg_px") is not None:
+        try:
+            v = float(sig.get("fill_avg_px") or 0)
+        except (TypeError, ValueError):
+            v = 0.0
+    if v <= 0:
+        raw = rec.get("bapi_avg_price")
+        try:
+            v = float(raw or 0)
+        except (TypeError, ValueError):
+            v = 0.0
+    return v if v > 0 else 0.0
 
 
 def _order_ms(rec: Dict[str, Any]) -> int:
@@ -86,8 +98,8 @@ def pair_round_trips(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 continue
             op = stack.pop()
             open_side = _side_from_open(str(op.get("action_type") or ""))
-            entry = _entry_px(op) or _entry_px(rec)
-            exit_px = _entry_px(rec) or entry
+            entry = _entry_px(op)
+            exit_px = _entry_px(rec)
             entry_ms = _order_ms(op)
             exit_ms = _order_ms(rec)
             if entry <= 0 or exit_px <= 0 or not entry_ms or not exit_ms:
