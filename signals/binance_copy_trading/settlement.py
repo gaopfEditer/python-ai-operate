@@ -45,16 +45,22 @@ def _mark_open_pending(rec: Dict[str, Any]) -> None:
     sig = dict(rec.get("signal") or {})
     act = str(rec.get("action_type") or sig.get("raw_action") or "")
     side = str(sig.get("direction") or "")
-    _write_signal_block(
-        rec,
-        {
-            "symbol": sym,
-            "status": "open",
-            "role": "open" if act in _OPEN or ("开" in act and act not in _CLOSE) else "close",
-            "side": side,
-            "pnl_pct": None,
-        },
-    )
+    block: Dict[str, Any] = {
+        "symbol": sym,
+        "status": "open",
+        "role": "open" if act in _OPEN or ("开" in act and act not in _CLOSE) else "close",
+        "side": side,
+        "pnl_pct": None,
+    }
+    try:
+        entry = float(sig.get("entry") or sig.get("fill_avg_px") or 0)
+    except (TypeError, ValueError):
+        entry = 0.0
+    if entry > 0:
+        block["entry_px"] = entry
+        if sig.get("entry_px_kind"):
+            block["entry_px_kind"] = sig.get("entry_px_kind")
+    _write_signal_block(rec, block)
 
 
 def apply_settlement_to_records(

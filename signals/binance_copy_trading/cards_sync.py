@@ -6,7 +6,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
 
-from signals.binance_copy_trading.parse import format_copy_trade_blurb
+from signals.binance_copy_trading.parse import (
+    format_copy_trade_blurb,
+    record_content_id_candidates,
+)
 from signals.binance_copy_trading.store import enrich_copy_lead_meta, record_publish_dt
 from signals.fetch_source import FETCH_CDP, fetch_source_for_item
 from signals.labels import is_trade_signal
@@ -14,6 +17,31 @@ from signals.labels import is_trade_signal
 ProgressCb = Optional[Callable[[str], None]]
 COPY_LIST_ROOT = "binance:copy"
 logger = logging.getLogger(__name__)
+
+
+def _has_fill_entry(sig: Dict[str, Any]) -> bool:
+    try:
+        return float(str(sig.get("entry") or "").strip() or 0) > 0
+    except (TypeError, ValueError):
+        return bool(str(sig.get("entry") or "").strip())
+
+
+def _merge_copy_signals(sig_old: Dict[str, Any], sig_new: Dict[str, Any]) -> Dict[str, Any]:
+    sig = {**sig_old, **sig_new}
+    if _has_fill_entry(sig_old) and not _has_fill_entry(sig_new):
+        sig["entry"] = sig_old.get("entry")
+        if sig_old.get("entries"):
+            sig["entries"] = sig_old["entries"]
+        if sig_old.get("entry_px_kind"):
+            sig["entry_px_kind"] = sig_old["entry_px_kind"]
+        if sig_old.get("fill_avg_px") is not None:
+            sig["fill_avg_px"] = sig_old["fill_avg_px"]
+    elif not sig_old.get("entries") and sig_new.get("entries"):
+        sig["entries"] = sig_new["entries"]
+    for key in ("copy_settlement", "round_trip", "copy_path", "path_summary"):
+        if sig_old.get(key) is not None and sig_new.get(key) is None:
+            sig[key] = sig_old[key]
+    return sig
 
 
 def _log(cb: ProgressCb, msg: str) -> None:
@@ -90,12 +118,18 @@ def sync_records_to_cards(
         card = record_to_card(row)
         cid = str(card.get("tweet_id") or "").strip()
         if cid:
-            existing = db_get_card_by_tweet_id(cid)
+            existing = None
+            for alt in record_content_id_candidates(
+                str(row.get("lead_id") or ""), row
+            ):
+                existing = db_get_card_by_tweet_id(alt)
+                if existing:
+                    break
             if existing:
                 merged = dict(existing)
                 sig_old = merged.get("signal") if isinstance(merged.get("signal"), dict) else {}
                 sig_new = card.get("signal") if isinstance(card.get("signal"), dict) else {}
-                sig = {**sig_old, **sig_new}
+                sig = _merge_copy_signals(sig_old, sig_new)
                 for key in ("copy_settlement", "round_trip", "copy_path", "path_summary"):
                     if sig_new.get(key) is not None:
                         sig[key] = sig_new[key]
