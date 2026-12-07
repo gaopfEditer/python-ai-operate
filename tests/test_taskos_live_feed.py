@@ -36,6 +36,33 @@ class TestTaskosLiveFeed(unittest.TestCase):
         self.assertEqual(captured["headers"].get("Authorization"), "Bearer sek")
         self.assertEqual(captured["headers"].get("X-relay-secret"), "sek")
 
+    def test_push_calls_copy_autotrade_before_live_feed(self):
+        card = {
+            "id": "bct_x",
+            "autotrade": True,
+            "tweet_id": "eba77a262cf30d494df0",
+            "signal": {"raw_action": "开空", "copy_settlement": {"status": "open"}},
+        }
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            return BytesIO(b'{"ok":true}')
+
+        with mock.patch(
+            "signals.taskos_live_feed.urllib.request.urlopen", side_effect=fake_urlopen
+        ), mock.patch.dict(
+            "os.environ",
+            {"COLLECTOR_UI_PORT": "3851", "COPY_AUTOTRADE_DIRECT": "1"},
+            clear=False,
+        ):
+            out = push_operate_cards([card], background=False)
+
+        self.assertTrue(out.get("ok"))
+        self.assertTrue(any("/api/internal/copy-autotrade" in u for u in calls))
+        self.assertTrue(any("/queue/priority/push" in u for u in calls))
+        self.assertLess(calls.index(next(u for u in calls if "copy-autotrade" in u)), calls.index(next(u for u in calls if "priority/push" in u)))
+
     def test_background_push_logs_http_failure(self):
         card = {"id": "bct_2", "signal": {"direction": "short"}}
 

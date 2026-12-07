@@ -841,12 +841,18 @@ def resolve_binance_square_channel(card: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
-def enrich_card_channel(card: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def enrich_card_channel(
+    card: Dict[str, Any],
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    persist_author: bool = False,
+) -> Dict[str, Any]:
     """给卡片附上频道映射，供前端 sig-author 展示。"""
     from signals.card_author import normalize_card_author_fields, stored_author_handle
 
     out = normalize_card_author_fields(card)
-    if stored_author_handle(out) and not stored_author_handle(card):
+    # 列表/回溯 GET 禁止逐卡写库（曾导致每张卡 upsert + 整文件 save_state，接口分钟级卡死）
+    if persist_author and stored_author_handle(out) and not stored_author_handle(card):
         try:
             from signals.store import upsert_card
 

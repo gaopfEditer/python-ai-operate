@@ -8,8 +8,36 @@ from typing import Any, Dict, List, Optional, Tuple
 from signals.binance_copy_trading.parse import symbol_usdt
 from signals.binance_copy_trading.store import record_publish_dt
 
-_OPEN = frozenset({"开多", "开空", "买入"})
-_CLOSE = frozenset({"平多", "平空", "卖出"})
+_OPEN = frozenset({"开多", "开空", "买入", "新开仓"})
+_CLOSE = frozenset({"平多", "平空", "卖出", "减仓"})
+_MONITOR_OPEN = frozenset({"加仓", "新开仓"})
+_MONITOR_CLOSE = frozenset({"减仓"})
+
+
+def _signal_dir(rec: Dict[str, Any]) -> str:
+    sig = rec.get("signal") if isinstance(rec.get("signal"), dict) else {}
+    return str(sig.get("direction") or "").strip().lower()
+
+
+def normalize_pair_action(rec: Dict[str, Any]) -> str:
+    """币安 bapi 开平 + Telegram 监控群「加仓/减仓」统一成可配对动作。"""
+    act = str(rec.get("action_type") or "").strip()
+    sig = rec.get("signal") if isinstance(rec.get("signal"), dict) else {}
+    if not act:
+        act = str(sig.get("raw_action") or "").strip()
+    if act in _MONITOR_OPEN:
+        return "开空" if _signal_dir(rec) == "short" else "开多"
+    if act in _MONITOR_CLOSE:
+        return "平空" if _signal_dir(rec) == "short" else "平多"
+    return act
+
+
+def _is_open_action(act: str) -> bool:
+    return act in _OPEN or ("开" in act and act not in _CLOSE)
+
+
+def _is_close_action(act: str) -> bool:
+    return act in _CLOSE or "平" in act
 
 
 def _symbol(rec: Dict[str, Any]) -> str:
@@ -35,21 +63,20 @@ def _side_from_open(action: str) -> str:
 def _entry_px(rec: Dict[str, Any]) -> float:
     sig = rec.get("signal") if isinstance(rec.get("signal"), dict) else {}
     try:
-        v = float(sig.get("entry") or 0)
+        return float(sig.get("entry") or 0)
     except (TypeError, ValueError):
-        v = 0.0
-    if v <= 0 and sig.get("fill_avg_px") is not None:
-        try:
-            v = float(sig.get("fill_avg_px") or 0)
-        except (TypeError, ValueError):
-            v = 0.0
-    if v <= 0:
-        raw = rec.get("bapi_avg_price")
-        try:
-            v = float(raw or 0)
-        except (TypeError, ValueError):
-            v = 0.0
-    return v if v > 0 else 0.0
+        return 0.0
+
+
+def _exit_px(rec: Dict[str, Any]) -> float:
+    sig = rec.get("signal") if isinstance(rec.get("signal"), dict) else {}
+    try:
+        v = float(sig.get("exit") or 0)
+        if v > 0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    return _entry_px(rec)
 
 
 def _order_ms(rec: Dict[str, Any]) -> int:
@@ -75,7 +102,7 @@ def pair_round_trips(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for rec in records:
         if not isinstance(rec, dict):
             continue
-        act = str(rec.get("action_type") or "")
+        act = normalize_pair_action(rec)
         sym = _symbol(rec)
         if not sym:
             continue
@@ -88,18 +115,18 @@ def pair_round_trips(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         rows_sorted = sorted(rows, key=lambda r: (_order_ms(r), str(r.get("content_id") or "")))
         stack: List[Dict[str, Any]] = []
         for rec in rows_sorted:
-            act = str(rec.get("action_type") or "")
-            if act in _OPEN or ("开" in act and act not in _CLOSE):
+            act = normalize_pair_action(rec)
+            if _is_open_action(act):
                 stack.append(rec)
                 continue
-            if act not in _CLOSE and "平" not in act:
+            if not _is_close_action(act):
                 continue
             if not stack:
                 continue
             op = stack.pop()
-            open_side = _side_from_open(str(op.get("action_type") or ""))
-            entry = _entry_px(op)
-            exit_px = _entry_px(rec)
+            open_side = _side_from_open(normalize_pair_action(op))
+            entry = _entry_px(op) or _entry_px(rec)
+            exit_px = _exit_px(rec) or entry
             entry_ms = _order_ms(op)
             exit_ms = _order_ms(rec)
             if entry <= 0 or exit_px <= 0 or not entry_ms or not exit_ms:

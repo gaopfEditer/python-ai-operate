@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from signals.binance_copy_trading.round_trips import _CLOSE, _OPEN, _symbol, pair_round_trips
+from signals.binance_copy_trading.round_trips import (
+    _CLOSE,
+    _OPEN,
+    _symbol,
+    normalize_pair_action,
+    pair_round_trips,
+)
 
 
 def _settlement_from_trip(trip: Dict[str, Any], *, role: str) -> Dict[str, Any]:
@@ -45,22 +51,34 @@ def _mark_open_pending(rec: Dict[str, Any]) -> None:
     sig = dict(rec.get("signal") or {})
     act = str(rec.get("action_type") or sig.get("raw_action") or "")
     side = str(sig.get("direction") or "")
-    block: Dict[str, Any] = {
-        "symbol": sym,
-        "status": "open",
-        "role": "open" if act in _OPEN or ("开" in act and act not in _CLOSE) else "close",
-        "side": side,
-        "pnl_pct": None,
-    }
-    try:
-        entry = float(sig.get("entry") or sig.get("fill_avg_px") or 0)
-    except (TypeError, ValueError):
-        entry = 0.0
-    if entry > 0:
-        block["entry_px"] = entry
-        if sig.get("entry_px_kind"):
-            block["entry_px_kind"] = sig.get("entry_px_kind")
-    _write_signal_block(rec, block)
+    _write_signal_block(
+        rec,
+        {
+            "symbol": sym,
+            "status": "open",
+            "role": "open" if act in _OPEN or ("开" in act and act not in _CLOSE) else "close",
+            "side": side,
+            "pnl_pct": None,
+        },
+    )
+
+
+
+def _preserve_path_excursion(prev_sig: Dict[str, Any], new_path: Dict[str, Any]) -> Dict[str, Any]:
+    """结算重写 copy_path 时保留已算好的 MFE/MAE excursion，避免被无 excursion 的 path_stats 覆盖。"""
+    path = dict(new_path) if isinstance(new_path, dict) else {}
+    cur = path.get("excursion") if isinstance(path.get("excursion"), dict) else None
+    if cur and cur.get("ok") and cur.get("mfe_pct") is not None:
+        return path
+    prev_path = prev_sig.get("copy_path") if isinstance(prev_sig.get("copy_path"), dict) else {}
+    prev_ex = prev_path.get("excursion") if isinstance(prev_path.get("excursion"), dict) else None
+    if not (prev_ex and prev_ex.get("ok") and prev_ex.get("mfe_pct") is not None):
+        alt = prev_sig.get("path_excursion") if isinstance(prev_sig.get("path_excursion"), dict) else None
+        if alt and alt.get("ok") and alt.get("mfe_pct") is not None:
+            prev_ex = alt
+    if prev_ex and prev_ex.get("ok") and prev_ex.get("mfe_pct") is not None:
+        path["excursion"] = dict(prev_ex)
+    return path
 
 
 def apply_settlement_to_records(
@@ -77,7 +95,8 @@ def apply_settlement_to_records(
         ):
             if not isinstance(rec, dict):
                 continue
-            sig = dict(rec.get("signal") or {})
+            prev_sig = rec.get("signal") if isinstance(rec.get("signal"), dict) else {}
+            sig = dict(prev_sig or {})
             sig["copy_settlement"] = _settlement_from_trip(trip, role=role)
             if role == "close":
                 sig["round_trip"] = {
@@ -89,7 +108,16 @@ def apply_settlement_to_records(
                     "open_time": trip.get("open_time_label"),
                     "close_time": trip.get("close_time_label"),
                 }
-                sig["copy_path"] = ps
+                path_block = dict(ps) if isinstance(ps, dict) else {}
+                # path_stats 上若已挂 excursion（include_excursion），优先用
+                trip_ex = trip.get("path_excursion") if isinstance(trip.get("path_excursion"), dict) else None
+                if trip_ex and trip_ex.get("ok") and trip_ex.get("mfe_pct") is not None:
+                    path_block["excursion"] = dict(trip_ex)
+                elif isinstance(path_block.get("excursion"), dict) and path_block["excursion"].get("ok"):
+                    pass
+                sig["copy_path"] = _preserve_path_excursion(prev_sig, path_block)
+                if isinstance(sig["copy_path"].get("excursion"), dict) and sig["copy_path"]["excursion"].get("ok"):
+                    sig["path_excursion"] = dict(sig["copy_path"]["excursion"])
                 if ps.get("ok"):
                     lines = [
                         f"实际 {ps.get('actual_r')}R · 路径 {ps.get('path_exit')}",
@@ -123,10 +151,17 @@ def apply_settlement_to_records(
             _mark_open_pending(rec)
 
 
+_HUMAN_RAW_ACTIONS = frozenset({"加仓", "减仓", "新开仓"})
+
+
 def card_to_pair_record(card: Dict[str, Any]) -> Dict[str, Any]:
     sig = card.get("signal") if isinstance(card.get("signal"), dict) else {}
     raw = str(card.get("raw_text") or card.get("text") or "")
     action = str(sig.get("raw_action") or "").strip()
+    if action in _HUMAN_RAW_ACTIONS and raw:
+        head = raw.split(None, 1)[0] if raw.split() else ""
+        if head and (head in _OPEN or head in _CLOSE or "开" in head or "平" in head):
+            action = head
     if not action and raw:
         action = raw.split(None, 1)[0] if raw.split() else ""
     lead_id = ""
@@ -137,7 +172,7 @@ def card_to_pair_record(card: Dict[str, Any]) -> Dict[str, Any]:
         lid = str(card.get("list_id") or "")
         if lid.startswith("binance:copy:"):
             lead_id = lid.split(":", 2)[-1]
-    return {
+    rec = {
         "content_id": str(card.get("tweet_id") or ""),
         "lead_id": lead_id,
         "kol_name": str(card.get("author") or ""),
@@ -146,6 +181,8 @@ def card_to_pair_record(card: Dict[str, Any]) -> Dict[str, Any]:
         "published_iso": card.get("created_at"),
         "signal": dict(sig),
     }
+    rec["action_type"] = normalize_pair_action(rec)
+    return rec
 
 
 def _is_copy_card(c: Dict[str, Any]) -> bool:

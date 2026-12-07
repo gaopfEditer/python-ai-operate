@@ -12,27 +12,29 @@ persist_cards: true
 push_enabled: false
 use_order_api: true
 backfill_max_records_per_lead: 950
-last_crawl_at: '2026-12-04T22:49:46+08:00'
+last_crawl_at: '2026-12-07T23:33:20+08:00'
 leads:
 - id: '5230099962881911809'
   name: IMPERIAL TRADE
   tip1: 15years of experience in forex & crypto trading.focus on risk management and
     protect the money, Trader also need rest to avoid over thinking, don't be greedy.
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5230099962881911809
+  enabled: true
   favorite: true
   autotrade: true
-  enabled: true
 - id: '5221328836951983617'
   name: Eth孙满仓
   tip1: 跟单小号：抄底接刀 跟单小号：Btc止损迟到 稳健派职业交易员，只做顺势头寸，拒绝逆势博弈，擅长等待高确定性机会，严格执行风控。 推荐定比，止损设置最大化
     盈利记得提走，盈亏自负 广场同名，交易动向会发布在广场
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5221328836951983617
   enabled: true
+  favorite: true
 - id: '5241753281755337728'
   name: 短线的king
   tip1: 擅长超短线交易，交易风格保守，注重复利回报 🌟定比跟单，禁止定额 🌟本人低杠杠，低收益，想一夜暴富的勿跟
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5241753281755337728
   enabled: true
+  favorite: true
 - id: '5256864043517141504'
   name: 阿哲实记
   tip1: 定比跟单！
@@ -84,4 +86,29 @@ leads:
   name: 海上方舟
   tip1: 【小号：马丁一号、马丁二号】 （中低风险，稳定复利，低倍小仓位） “建议定比跟单，月目标收益率20％，细水长流。” 【严控风险，耐心复利，低倍小仓位】
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5121809002771580416
+  enabled: true
+- id: '4751838302089254401'
+  name: 星辰BTC
+  tip1: 【公众号：以太王 盈亏同源，盈利提本金走。
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/4751838302089254401
+  enabled: true
+- id: '5317357068392029697'
+  name: Buddyai
+  tip1: ''
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5317357068392029697
+  enabled: true
+- id: '5152672783936404993'
+  name: Alpha猎手2026
+  tip1: 专注市场alpha机会。 低杠杆或无杠杆操作，追求高赔率交易。 翻倍建议提取本金。 私域： 邀请码：GxX4BFys
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5152672783936404993
+  enabled: true
+- id: tg_4301813730
+  name: 老恶魔
+  tip1: Telegram 实盘监控（虚拟带单员，数据来自 TG 解析）
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/tg_4301813730
+  enabled: true
+- id: tg_4387143955
+  name: Peney Nan Ventures Ltd
+  tip1: Telegram 实盘监控（虚拟带单员）
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/tg_4387143955
   enabled: true

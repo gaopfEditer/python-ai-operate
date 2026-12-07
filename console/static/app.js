@@ -460,11 +460,16 @@ function toast(text, kind) {
 async function api(path, options = {}) {
   let res;
   try {
+    const { signal, ...rest } = options;
     res = await fetch(path, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options,
+      headers: { "Content-Type": "application/json", ...(rest.headers || {}) },
+      ...rest,
+      signal,
     });
   } catch (e) {
+    if (e?.name === "AbortError") {
+      return { success: false, error: "aborted", aborted: true };
+    }
     return { success: false, error: `网络错误: ${e?.message || e}` };
   }
   const data = await res.json().catch(() => ({}));
@@ -914,7 +919,7 @@ function switchTab(name) {
   }
   if (name === "signals") {
     restoreSigModeFromStorage();
-    loadSignalsPanel();
+    void loadSignalsPanel().then(() => loadSignalCards());
   }
   if (name === "realtime") {
     loadRealtimePanel();
@@ -7297,8 +7302,10 @@ async function pushTaskOsLiveWatch() {
 }
 
 async function loadSignalsPanel() {
+  const panelGen = ++_sigPanelLoadSeq;
   try {
     const data = await api("/api/signals/config");
+    if (panelGen !== _sigPanelLoadSeq) return;
     const cfg = data.config || {};
     state.sigConfig = cfg;
     if ($("#sigListUrl")) {
@@ -7373,9 +7380,11 @@ async function loadSignalsPanel() {
   } catch (e) {
     /* ignore */
   }
-  if (state.sigMode === "binance") await loadSigBinancePanel();
-  if (state.sigMode === "copy" || state.sigMode === "copy_bf") await loadSigCopyPanel();
-  await loadSignalCards();
+  if (panelGen !== _sigPanelLoadSeq) return;
+  const sideLoads = [];
+  if (state.sigMode === "binance") sideLoads.push(loadSigBinancePanel());
+  if (state.sigMode === "copy" || state.sigMode === "copy_bf") sideLoads.push(loadSigCopyPanel());
+  void Promise.all(sideLoads);
   loadSigBacktestLast();
 }
 
@@ -7633,15 +7642,18 @@ function restoreSigModeFromStorage() {
 }
 
 async function switchSigMode(mode) {
+  ++_sigPanelLoadSeq;
   applySigModeUi(mode);
   try {
     localStorage.setItem(APP_SIG_MODE_LS, state.sigMode);
   } catch (_) {
     /* ignore quota */
   }
-  if (state.sigMode === "binance") await loadSigBinancePanel();
-  if (state.sigMode === "copy" || state.sigMode === "copy_bf") await loadSigCopyPanel();
-  await loadSignalCards();
+  const sideLoads = [];
+  if (state.sigMode === "binance") sideLoads.push(loadSigBinancePanel());
+  if (state.sigMode === "copy" || state.sigMode === "copy_bf") sideLoads.push(loadSigCopyPanel());
+  await loadSignalCards({ clear: true });
+  void Promise.all(sideLoads);
 }
 
 let _sigCopyLeadsCache = [];
@@ -9730,6 +9742,7 @@ async function clearSigUserCache() {
     toast(data.message || "缓存已清除", "ok");
     setStatus($("#sigUserStatus"), data.message || "缓存已清除", "ok");
     await loadSignalsPanel();
+    await loadSignalCards();
   } catch (e) {
     toast(String(e), "error");
     setStatus($("#sigUserStatus"), String(e), "error");
@@ -10893,6 +10906,7 @@ async function runSignalsCrawl() {
             "ok"
           );
           await loadSignalsPanel();
+          await loadSignalCards();
         }
         break;
       }
@@ -10949,7 +10963,50 @@ function formatSigCardTime(c) {
 }
 
 let _sigCardsCache = [];
+let _sigCardsLoadSeq = 0;
+let _sigPanelLoadSeq = 0;
+let _sigCardsAbort = null;
 const SIG_CARDS_PAGE_SIZE = 20;
+
+function sigCardsLoadingMessage() {
+  if (state.sigMode === "copy" || state.sigMode === "copy_bf") return "加载带单卡片…";
+  if (state.sigMode === "binance") return "加载币安广场卡片…";
+  if (state.sigMode === "value") return "加载价值回报卡片…";
+  return "加载信号卡片…";
+}
+
+function beginSigCardsLoad({ clear = false } = {}) {
+  const seq = ++_sigCardsLoadSeq;
+  if (_sigCardsAbort) {
+    try {
+      _sigCardsAbort.abort();
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  _sigCardsAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
+  if (clear) {
+    _sigCardsCache = [];
+    _sigCardsPage = 1;
+    const box = $("#sigCards");
+    if (box) box.innerHTML = `<p class="muted">${escapeHtml(sigCardsLoadingMessage())}</p>`;
+    renderSigCardsPager(0, 1);
+  }
+  return seq;
+}
+
+function sigCardsLoadStillCurrent(seq) {
+  return seq === _sigCardsLoadSeq;
+}
+
+function sigCardsFetchSignal() {
+  return _sigCardsAbort?.signal;
+}
+
+function sigCardsRequestStale(data, loadSeq, modeAtStart) {
+  if (data?.aborted) return true;
+  return !sigCardsLoadStillCurrent(loadSeq) || modeAtStart !== state.sigMode;
+}
 let _sigCardsPage = 1;
 
 function collapseCopySettledRoundCards(items) {
@@ -11336,9 +11393,12 @@ async function saveSigCardEdit(e) {
   }
 }
 
-async function loadSignalCards() {
+async function loadSignalCards(opts = {}) {
   const box = $("#sigCards");
   if (!box) return;
+  const loadSeq = beginSigCardsLoad({ clear: !!opts.clear });
+  const fetchSignal = sigCardsFetchSignal();
+  const modeAtStart = state.sigMode;
   if (state.sigMode === "copy" || state.sigMode === "copy_bf") {
     const onlyTrade = !!$("#sigFilterTrade")?.checked;
     let url = `/api/signals/cards?limit=500&merge=1&source_mode=binance_copy_trading`;
@@ -11356,7 +11416,8 @@ async function loadSignalCards() {
       url += `&range=${encodeURIComponent(fr)}`;
     }
     try {
-      const data = await api(url);
+      const data = await api(url, { signal: fetchSignal });
+      if (sigCardsRequestStale(data, loadSeq, modeAtStart)) return;
       let items = data.items || [];
       if (_sigCopyPreviewCache.length) {
         items = dedupSigCards([..._sigCopyPreviewCache, ...items]);
@@ -11372,6 +11433,7 @@ async function loadSignalCards() {
         renderSigCardsPager(0, 1);
       }
     } catch (e) {
+      if (e?.name === "AbortError" || sigCardsRequestStale({}, loadSeq, modeAtStart)) return;
       box.innerHTML = `<p class="muted">加载失败：${escapeHtml(String(e))}</p>`;
       renderSigCardsPager(0, 1);
     }
@@ -11383,7 +11445,8 @@ async function loadSignalCards() {
     const bsRealtime = state.sigBsFeedView === "realtime";
     try {
       if (!_sigBsProfilesCache.length) {
-        const cfgData = await api("/api/signals/binance-square/config");
+        const cfgData = await api("/api/signals/binance-square/config", { signal: fetchSignal });
+        if (sigCardsRequestStale(cfgData, loadSeq, modeAtStart)) return;
         _sigBsProfilesCache = cfgData.config?.profiles || [];
       }
       if (bsRealtime) {
@@ -11392,7 +11455,8 @@ async function loadSignalCards() {
         let url = `/api/signals/cards?limit=500&merge=1&source_mode=binance_square&from=${encodeURIComponent(fromIso)}`;
         if (onlyTrade) url += "&trade=1";
         url = appendSigCardsHandleQuery(url, collectSigCardsFilter());
-        const data = await api(url);
+        const data = await api(url, { signal: fetchSignal });
+        if (sigCardsRequestStale(data, loadSeq, modeAtStart)) return;
         _sigCardsCache = dedupSigCards(pruneSigCardsByMinTime(data.items || [], fromIso));
         _sigCardsPage = 1;
         renderSigCardsView();
@@ -11403,24 +11467,34 @@ async function loadSignalCards() {
         return;
       }
       const effFilter = effectiveSigCardsFilter(filter);
-      let data = await api(sigBinanceCardsApiUrl(effFilter, { onlyTrade }));
+      let data = await api(sigBinanceCardsApiUrl(effFilter, { onlyTrade }), { signal: fetchSignal });
+      if (sigCardsRequestStale(data, loadSeq, modeAtStart)) return;
       let items = data.items || [];
       if (!items.length) {
-        await api("/api/signals/binance-square/sync-cards", { method: "POST" }).catch(() => {});
-        data = await api(sigBinanceCardsApiUrl(effFilter, { onlyTrade }));
+        await api("/api/signals/binance-square/sync-cards", { method: "POST", signal: fetchSignal }).catch(
+          () => {}
+        );
+        if (sigCardsRequestStale({}, loadSeq, modeAtStart)) return;
+        data = await api(sigBinanceCardsApiUrl(effFilter, { onlyTrade }), { signal: fetchSignal });
+        if (sigCardsRequestStale(data, loadSeq, modeAtStart)) return;
         items = data.items || [];
       }
       if (!items.length) {
-        const postsData = await api(`/api/signals/binance-square/posts?${sigBinancePostsQuery()}`);
+        const postsData = await api(`/api/signals/binance-square/posts?${sigBinancePostsQuery()}`, {
+          signal: fetchSignal,
+        });
+        if (sigCardsRequestStale(postsData, loadSeq, modeAtStart)) return;
         items = filterBinancePosts(postsData.posts || [], effFilter, { onlyTrade }).map(
           binancePostToSigCard
         );
       }
+      if (sigCardsRequestStale({}, loadSeq, modeAtStart)) return;
       renderSigWindows(filterBinanceWindows(data.windows || []));
       _sigCardsCache = dedupSigCards(items);
       _sigCardsPage = 1;
       renderSigCardsView();
     } catch (e) {
+      if (e?.name === "AbortError" || sigCardsRequestStale({}, loadSeq, modeAtStart)) return;
       box.innerHTML = `<p class="muted">加载失败：${escapeHtml(String(e))}</p>`;
       renderSigCardsPager(0, 1);
     }
@@ -11437,7 +11511,8 @@ async function loadSignalCards() {
     if (sid) url += `&realtime_session_id=${encodeURIComponent(sid)}`;
     url = appendSigCardsHandleQuery(url, filter);
     try {
-      const data = await api(url);
+      const data = await api(url, { signal: fetchSignal });
+      if (sigCardsRequestStale(data, loadSeq, modeAtStart)) return;
       _sigCardsCache = dedupSigCards(pruneSigCardsByMinTime(data.items || [], fromIso));
       _sigCardsPage = 1;
       renderSigCardsView();
@@ -11448,6 +11523,7 @@ async function loadSignalCards() {
         }
       }
     } catch (e) {
+      if (e?.name === "AbortError" || sigCardsRequestStale({}, loadSeq, modeAtStart)) return;
       const box = $("#sigCards");
       if (box) box.innerHTML = `<p class="muted">加载失败：${escapeHtml(String(e))}</p>`;
       renderSigCardsPager(0, 1);
@@ -11469,7 +11545,8 @@ async function loadSignalCards() {
     url += `&range=${encodeURIComponent(filter.range)}`;
   }
   try {
-    const data = await api(url);
+    const data = await api(url, { signal: fetchSignal });
+    if (sigCardsRequestStale(data, loadSeq, modeAtStart)) return;
     renderSigWindows(data.windows || []);
     if (state.sigMode !== "binance" && (data.channels?.mappings || []).length) {
       fillSigFilterKolList(
@@ -11493,6 +11570,7 @@ async function loadSignalCards() {
     _sigCardsPage = 1;
     renderSigCardsView();
   } catch (e) {
+    if (e?.name === "AbortError" || sigCardsRequestStale({}, loadSeq, modeAtStart)) return;
     box.innerHTML = `<p class="muted">加载失败：${escapeHtml(String(e))}</p>`;
     renderSigCardsPager(0, 1);
   }
@@ -12287,22 +12365,33 @@ async function boot() {
   initPublishScheduleDefault();
   restorePublishPrefsFields();
   await refreshHealth();
-  const savedPlatforms = loadPublishPrefs().platforms;
-  await loadPublishPlatforms(savedPlatforms?.length ? savedPlatforms : undefined);
-  await loadPublishQueue();
-  await loadPublishCache();
-  await restorePublishRunIfAny();
-  await refreshCorpusStats();
-  // 默认进入列表信号（若 localStorage 无有效 tab）
-  if (!$(".tab.active")) switchTab("signals");
-  else if ($("#panel-signals")?.classList.contains("active")) loadSignalsPanel();
+  const signalsPanelActive =
+    $("#panel-signals")?.classList.contains("active") || !$(".tab.active") || path === "/";
+  if (signalsPanelActive) {
+    if (!$(".tab.active")) switchTab("signals");
+    else void loadSignalsPanel().then(() => loadSignalCards());
+  }
+  void (async () => {
+    const savedPlatforms = loadPublishPrefs().platforms;
+    await loadPublishPlatforms(savedPlatforms?.length ? savedPlatforms : undefined);
+    await loadPublishQueue();
+    await loadPublishCache();
+    await restorePublishRunIfAny();
+    await refreshCorpusStats();
+  })();
   setInterval(refreshHealth, 15000);
   setInterval(loadPublishQueue, 20000);
   setInterval(refreshCorpusStats, 45000);
   setInterval(() => {
     const panel = $("#panel-signals");
-    if (panel && !panel.hidden) loadSignalsPanel();
-  }, 30000);
+    if (!panel || panel.hidden) return;
+    void loadSignalsPanel();
+    if (state.sigMode === "copy" || state.sigMode === "copy_bf" || state.sigMode === "binance") {
+      void loadSignalCards();
+    } else if (state.sigCardsView === "realtime" || state.sigBsFeedView === "realtime") {
+      void loadSignalCards();
+    }
+  }, 45000);
   setInterval(() => {
     const panel = $("#panel-realtime");
     if (panel && !panel.hidden) loadRealtimePanel();

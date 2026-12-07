@@ -37,16 +37,17 @@ def lead_bool_flag(value: Any) -> bool:
 
 
 def normalize_lead_entry(lead: Dict[str, Any]) -> Dict[str, Any]:
+    virtual = lead_bool_flag(lead.get("virtual"))
     lid = str(lead.get("id") or lead_id_from_url(str(lead.get("url") or ""))).strip()
     url = str(lead.get("url") or "").strip()
     if not lid and url:
         lid = lead_id_from_url(url)
-    if not url and lid:
+    if not virtual and not url and lid:
         url = f"https://www.binance.com/zh-CN/copy-trading/lead-details/{lid}"
     name = str(lead.get("name") or lead.get("kolName") or lid).strip()
     favorite = lead_bool_flag(lead.get("favorite"))
     autotrade = lead_bool_flag(lead.get("autotrade"))
-    return {
+    out: Dict[str, Any] = {
         "id": lid,
         "name": name,
         "tip1": str(lead.get("tip1") or "").strip(),
@@ -55,6 +56,12 @@ def normalize_lead_entry(lead: Dict[str, Any]) -> Dict[str, Any]:
         "favorite": favorite,
         "autotrade": autotrade,
     }
+    if virtual:
+        out["virtual"] = True
+    tg = str(lead.get("telegram_chat_id") or "").strip()
+    if tg:
+        out["telegram_chat_id"] = tg
+    return out
 
 
 def find_lead_by_id(cfg: Dict[str, Any], lead_id: str) -> Optional[Dict[str, Any]]:

@@ -177,6 +177,12 @@ def _merge_cards(existing: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str
     in_sig = incoming.get("signal") if isinstance(incoming.get("signal"), dict) else {}
     if is_trade_signal(in_sig) and not is_trade_signal(ex_sig):
         out["signal"] = in_sig
+    elif is_trade_signal(ex_sig) and is_trade_signal(in_sig):
+        merged_sig = {**ex_sig, **in_sig}
+        for key in ("copy_settlement", "round_trip", "copy_path", "path_summary", "copy_round_legs"):
+            if in_sig.get(key) is not None:
+                merged_sig[key] = in_sig[key]
+        out["signal"] = merged_sig
     elif is_trade_signal(ex_sig):
         out["signal"] = ex_sig
     else:
@@ -627,6 +633,7 @@ def db_list_cards(
     from_ts: Optional[int] = None,
     to_ts: Optional[int] = None,
     merge_sources: bool = False,
+    exact_list_id: bool = False,
     source_mode: str = "",
     min_score: Optional[float] = None,
     recommended_only: bool = False,
@@ -637,7 +644,13 @@ def db_list_cards(
     from signals.value.store_policy import is_expired_card
 
     init_db()
-    lid = _parse_list_id(list_id) if list_id and not str(list_id).startswith("user:") else str(list_id or "").strip()
+    raw_lid = str(list_id or "").strip()
+    if raw_lid.startswith("binance:"):
+        lid = raw_lid
+    elif raw_lid and not raw_lid.startswith("user:"):
+        lid = _parse_list_id(raw_lid) or raw_lid
+    else:
+        lid = raw_lid
     handle = _normalize_filter_handle(user_handle)
     if str(list_id).startswith("user:"):
         handle = _normalize_filter_handle(list_id.split(":", 1)[-1]) or handle
@@ -655,7 +668,10 @@ def db_list_cards(
     params: List[Any] = []
 
     if not merge_sources and lid and not lid.startswith("user:"):
-        clauses.append("(list_id=? OR list_id='')")
+        if exact_list_id:
+            clauses.append("list_id=?")
+        else:
+            clauses.append("(list_id=? OR list_id='')")
         params.append(lid)
     if handles:
         or_parts: List[str] = []

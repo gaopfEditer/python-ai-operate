@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE = "http://127.0.0.1:3852"
 TIMEOUT_S = 4.0
+COPY_AUTOTRADE_TIMEOUT_S = 45.0
 _COLLECT_UI_BASE = ""
 _COLLECT_DEBOUNCE_S = 45.0
 _collect_sync_lock = threading.Lock()
@@ -38,6 +39,59 @@ def _collect_ui_base() -> str:
             or f"http://127.0.0.1:{os.environ.get('COLLECTOR_UI_PORT', '3851').strip() or '3851'}"
         ).rstrip("/")
     return _COLLECT_UI_BASE
+
+
+def _copy_autotrade_direct_enabled() -> bool:
+    raw = os.environ.get("COPY_AUTOTRADE_DIRECT", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _card_needs_immediate_copy_autotrade(card: Dict[str, Any]) -> bool:
+    if not card.get("autotrade"):
+        return False
+    sig = card.get("signal") if isinstance(card.get("signal"), dict) else {}
+    st = sig.get("copy_settlement") if isinstance(sig.get("copy_settlement"), dict) else {}
+    raw = str(sig.get("raw_action") or card.get("raw_text") or "")
+    if st.get("role") == "close" or "【平仓】" in raw or ("平" in raw and "开" not in raw):
+        return st.get("status") != "open"
+    if st.get("status") == "settled":
+        return False
+    if "平" in raw and st.get("status") != "open":
+        return False
+    if st.get("status") == "open" or "开" in raw:
+        return True
+    return False
+
+
+def _post_copy_autotrade_sync(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """带单开仓 autotrade 优先：直打 collect:ui，不经过 live-feed 排队。"""
+    trade_cards = [c for c in batch if _card_needs_immediate_copy_autotrade(c)]
+    if not trade_cards:
+        return {"ok": True, "skipped": True, "reason": "no_autotrade_open"}
+    url = f"{_collect_ui_base()}/api/internal/copy-autotrade"
+    body = json.dumps({"cards": trade_cards}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=COPY_AUTOTRADE_TIMEOUT_S) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return json.loads(raw) if raw.strip() else {"ok": True}
+            except json.JSONDecodeError:
+                return {"ok": True, "raw": raw[:200]}
+    except urllib.error.HTTPError as e:
+        snippet = ""
+        try:
+            snippet = e.read().decode("utf-8", errors="replace")[:200]
+        except OSError:
+            pass
+        return {"ok": False, "error": f"HTTP {e.code}", "body": snippet}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def _schedule_collect_copy_sig_sync() -> None:
@@ -134,6 +188,19 @@ def push_operate_cards(
     if not batch:
         return {"ok": True, "skipped": True, "reason": "empty"}
 
+    autotrade_out: Dict[str, Any] = {"ok": True, "skipped": True}
+    if _copy_autotrade_direct_enabled():
+        try:
+            autotrade_out = _post_copy_autotrade_sync(batch)
+            if autotrade_out.get("ok") is False:
+                logger.warning(
+                    "带单 autotrade 直连失败（%d 张开仓卡，将仍尝试 live-feed）: %s",
+                    len(batch),
+                    autotrade_out.get("error") or autotrade_out,
+                )
+        except Exception:
+            logger.warning("带单 autotrade 直连异常", exc_info=True)
+
     if background:
         threading.Thread(
             target=_post_background,
@@ -142,7 +209,12 @@ def push_operate_cards(
             daemon=True,
         ).start()
         _schedule_collect_copy_sig_sync()
-        return {"ok": True, "queued": len(batch)}
+        out: Dict[str, Any] = {"ok": True, "queued": len(batch)}
+        if isinstance(autotrade_out, dict) and not autotrade_out.get("skipped"):
+            out["autotrade"] = autotrade_out
+        return out
     out = _post_sync(batch)
     _schedule_collect_copy_sig_sync()
+    if isinstance(autotrade_out, dict) and not autotrade_out.get("skipped"):
+        out["autotrade"] = autotrade_out
     return out

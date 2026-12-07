@@ -3824,24 +3824,25 @@ def handle_api(
         if source_mode == "binance_copy_trading":
             from signals.binance_copy_trading.settlement import enrich_copy_cards_with_settlement
 
-            pair_pool = [
-                enrich_card_channel(c, cfg_ch)
-                for c in list_cards(
-                    list_id=lid,
-                    user_handle=handles_list[0] if len(handles_list) == 1 else "",
-                    user_handles=handles_list if len(handles_list) > 1 else None,
-                    only_trade=False,
-                    limit=max(limit, 2000),
-                    days=days,
-                    from_raw=str(from_raw or ""),
-                    to_raw=str(to_raw or ""),
-                    backfill_range=str(range_raw or ""),
-                    merge_sources=merge_sources,
-                    source_mode=source_mode,
-                    min_score=min_score,
-                    recommended_only=recommended_only,
-                )
-            ]
+            # 开平配对需比展示列表略宽，但不必每次扫全库（首屏与并发请求会拖死 Console）
+            pair_limit = min(1200, max(limit, 400))
+            if str(from_raw or "").strip() or str(range_raw or "").strip():
+                pair_limit = min(1000, max(limit, limit * 2))
+            pair_pool = list_cards(
+                list_id=lid,
+                user_handle=handles_list[0] if len(handles_list) == 1 else "",
+                user_handles=handles_list if len(handles_list) > 1 else None,
+                only_trade=False,
+                limit=pair_limit,
+                days=days,
+                from_raw=str(from_raw or ""),
+                to_raw=str(to_raw or ""),
+                backfill_range=str(range_raw or ""),
+                merge_sources=merge_sources,
+                source_mode=source_mode,
+                min_score=min_score,
+                recommended_only=recommended_only,
+            )
             from signals.binance_copy_trading.settlement import collapse_copy_settled_round_cards
 
             items = enrich_copy_cards_with_settlement(items, pairing_pool=pair_pool)
@@ -4561,6 +4562,54 @@ def handle_api(
             {"success": True, "config": saved, "cycle": bct_cycle_status()}
         )
 
+    if path == "/api/signals/binance-copy/excursions" and method == "GET":
+        from signals.binance_copy_trading.round_trips import pair_round_trips
+        from signals.binance_copy_trading.settlement import _is_copy_card, card_to_pair_record
+        from signals.binance_copy_trading.trip_path_excursion import build_lead_excursion_report
+        from signals.card_db import _row_to_card, connect, init_db
+
+        lead = str((query.get("lead_id") or query.get("lead") or [""])[0]).strip()
+        if not lead:
+            return _json_bytes({"success": False, "error": "lead_id required"}, status=400)
+        from_raw = str((query.get("from") or query.get("from_dt") or [""])[0]).strip()
+        to_raw = str((query.get("to") or query.get("to_dt") or [""])[0]).strip()
+
+        def _ms_local(s: str) -> int:
+            from datetime import timedelta, timezone as tz
+
+            sh = tz(timedelta(hours=8))
+            for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+                try:
+                    dt = datetime.strptime(s, fmt).replace(tzinfo=sh)
+                    return int(dt.timestamp() * 1000)
+                except ValueError:
+                    continue
+            return 0
+
+        from_ms = _ms_local(from_raw) if from_raw else 0
+        to_ms = _ms_local(to_raw) + 86_400_000 - 1 if to_raw else 0
+
+        list_id = f"binance:copy:{lead}"
+        init_db()
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM signal_cards WHERE list_id=? ORDER BY created_at_ts",
+                (list_id,),
+            ).fetchall()
+        cards = [_row_to_card(r) for r in rows if _is_copy_card(_row_to_card(r))]
+        records = [card_to_pair_record(c) for c in cards]
+        for rec in records:
+            rec["lead_id"] = lead
+        trips = pair_round_trips(records)
+        report = build_lead_excursion_report(
+            trips,
+            lead_id=lead,
+            from_exit_ms=from_ms or None,
+            to_exit_ms=to_ms or None,
+        )
+        report["success"] = True
+        return _json_bytes(report)
+
     if path == "/api/signals/binance-copy/cycle" and method == "GET":
         from signals.binance_copy_trading.cycle_watcher import status as bct_cycle_status
 
@@ -5210,13 +5259,23 @@ class ConsoleHandler(SimpleHTTPRequestHandler):
             print(f"[console] {msg}", flush=True)
 
     def _send(self, payload: bytes, status: int, content_type: str) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # 浏览器刷新、切 Tab 或前端 abort 时会断开，属正常情况
+            pass
+
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)

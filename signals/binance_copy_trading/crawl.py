@@ -273,6 +273,9 @@ def run_copy_trading_fetch(
             if _wait_control(control, progress) == "stop":
                 aborted = True
                 break
+            if lead.get("virtual"):
+                _log(progress, f"  跳过虚拟带单员: {lead.get('name') or lead.get('id')}")
+                continue
             name = str(lead.get("name") or lead.get("id"))
             _log(progress, f"======== [{i}/{len(leads)}] bapi 带单 · {name} ========")
             try:
@@ -375,21 +378,6 @@ def run_copy_trading_fetch(
                 _log(progress, f"  抽到 {len(chunk)} 条")
                 all_rows.extend(chunk)
 
-    from signals.binance_copy_trading.fill_backfill import (
-        apply_bapi_fills_to_records,
-        backfill_open_entries_from_bapi,
-    )
-
-    if all_rows:
-        apply_bapi_fills_to_records(all_rows, all_rows)
-        backfill_open_entries_from_bapi(
-            all_rows,
-            leads,
-            max_items=max_n,
-            debugger_url=dbg,
-            progress=progress,
-        )
-
     window_hours = float(cutoff_hours or cfg.get("cycle_cutoff_hours") or 24)
     if realtime_incremental:
         hours = window_hours
@@ -421,13 +409,20 @@ def run_copy_trading_fetch(
         from signals.binance_copy_trading.settlement import apply_settlement_to_records
 
         skip_path = _env_flag("BINANCE_COPY_SKIP_PATH")
+        include_excursion = _env_flag("BINANCE_COPY_INCLUDE_EXCURSION")
         if skip_path:
             _log(progress, "配对开/平仓（跳过 5m 路径统计，快速入库）…")
         else:
-            _log(progress, "配对开/平仓并计算 5m 止盈止损路径…")
+            _log(
+                progress,
+                "配对开/平仓并计算 5m 止盈止损路径"
+                + ("（含 MFE/MAE excursion）…" if include_excursion else "…"),
+            )
         backfill_trips = pair_round_trips(merged)
         if not skip_path:
-            backfill_trips = attach_path_stats_to_trips(backfill_trips, progress=progress)
+            backfill_trips = attach_path_stats_to_trips(
+                backfill_trips, progress=progress, include_excursion=include_excursion
+            )
         apply_settlement_to_records(backfill_trips, records=preview_source)
         ok_n = sum(1 for t in backfill_trips if (t.get("path_stats") or {}).get("ok"))
         _log(

@@ -9,20 +9,21 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 FAPI = "https://fapi.binance.com/fapi/v1/klines"
+BYBIT_KLINE = "https://api.bybit.com/v5/market/kline"
 _KL_CACHE: Dict[Tuple[str, int, int], List] = {}
 _DEFAULT_RISK_PCT = 0.01
 _TP_R_MULTS = (1.0, 2.0, 3.0)
+_UA = {"User-Agent": "TrendRadar/1.0"}
 
 
-def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> List:
+def _normalize_symbol(symbol: str) -> str:
     sym = str(symbol or "").upper().strip()
     if not sym.endswith("USDT"):
         sym = f"{sym}USDT" if sym else "BTCUSDT"
-    start_ms = max(0, int(start_ms))
-    end_ms = max(start_ms + 60_000, int(end_ms))
-    key = (sym, start_ms // 300_000, end_ms // 300_000)
-    if key in _KL_CACHE:
-        return _KL_CACHE[key]
+    return sym
+
+
+def _fetch_binance_fapi_klines(sym: str, start_ms: int, end_ms: int) -> List:
     out: List = []
     cursor = start_ms
     while cursor < end_ms:
@@ -37,11 +38,11 @@ def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> List:
         )
         url = f"{FAPI}?{q}"
         with urllib.request.urlopen(
-            urllib.request.Request(url, headers={"User-Agent": "TrendRadar/1.0"}),
+            urllib.request.Request(url, headers=_UA),
             timeout=25,
         ) as resp:
             chunk = json.loads(resp.read().decode("utf-8", errors="replace"))
-        if not chunk:
+        if not isinstance(chunk, list) or not chunk:
             break
         out.extend(chunk)
         last_open = int(chunk[-1][0])
@@ -49,6 +50,107 @@ def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> List:
         if len(chunk) < 1500:
             break
         time.sleep(0.05)
+    return out
+
+
+def _fetch_bybit_linear_klines(sym: str, start_ms: int, end_ms: int) -> List:
+    """Bybit linear 5m → Binance kline 行格式 [openTime, open, high, low, close, ...]。"""
+    out: List = []
+    cursor = start_ms
+    while cursor < end_ms:
+        q = urllib.parse.urlencode(
+            {
+                "category": "linear",
+                "symbol": sym,
+                "interval": "5",
+                "start": cursor,
+                "end": end_ms,
+                "limit": 1000,
+            }
+        )
+        url = f"{BYBIT_KLINE}?{q}"
+        data = None
+        last_err: Optional[Exception] = None
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(
+                    urllib.request.Request(url, headers=_UA),
+                    timeout=25,
+                ) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                time.sleep(0.4 * (attempt + 1))
+                continue
+            msg = str(data.get("retMsg") or "")
+            code = int(data.get("retCode") or 0)
+            if code == 0:
+                break
+            if "Rate Limit" in msg or "Too many" in msg or code in (10006, 10018):
+                time.sleep(0.8 * (attempt + 1))
+                last_err = RuntimeError(f"Bybit klines {msg}")
+                data = None
+                continue
+            raise RuntimeError(f"Bybit klines {msg or data}")
+        if data is None:
+            raise last_err or RuntimeError("Bybit klines empty")
+        if int(data.get("retCode") or 0) != 0:
+            raise RuntimeError(f"Bybit klines {data.get('retMsg') or data}")
+        rows = ((data.get("result") or {}).get("list") or [])
+        if not rows:
+            break
+        # Bybit 返回新→旧；转成旧→新的 Binance 风格
+        chunk: List = []
+        for row in reversed(rows):
+            # [start, open, high, low, close, volume, turnover]
+            ts = int(row[0])
+            chunk.append(
+                [
+                    ts,
+                    row[1],
+                    row[2],
+                    row[3],
+                    row[4],
+                    row[5],
+                    ts + 300_000 - 1,
+                    "0",
+                    0,
+                    "0",
+                    "0",
+                    "0",
+                ]
+            )
+        out.extend(chunk)
+        last_open = int(chunk[-1][0])
+        cursor = last_open + 300_000
+        if len(rows) < 1000:
+            break
+        time.sleep(0.12)
+    return out
+
+
+def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> List:
+    """拉 5m K 线：优先 Binance 合约，418/失败时回退 Bybit linear。"""
+    sym = _normalize_symbol(symbol)
+    start_ms = max(0, int(start_ms))
+    end_ms = max(start_ms + 60_000, int(end_ms))
+    key = (sym, start_ms // 300_000, end_ms // 300_000)
+    if key in _KL_CACHE:
+        return _KL_CACHE[key]
+    out: List = []
+    err: Optional[Exception] = None
+    try:
+        out = _fetch_binance_fapi_klines(sym, start_ms, end_ms)
+    except Exception as e:  # noqa: BLE001 — 网络/限流后走回退
+        err = e
+        out = []
+    if not out:
+        try:
+            out = _fetch_bybit_linear_klines(sym, start_ms, end_ms)
+        except Exception as e2:  # noqa: BLE001
+            if err is not None:
+                raise RuntimeError(f"binance:{err}; bybit:{e2}") from e2
+            raise
     _KL_CACHE[key] = out
     return out
 
@@ -144,7 +246,7 @@ def path_stats_for_trip(
 
 
 def attach_path_stats_to_trips(
-    trips: List[Dict[str, Any]], *, progress=None
+    trips: List[Dict[str, Any]], *, progress=None, include_excursion: bool = False
 ) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for i, trip in enumerate(trips, 1):
@@ -154,6 +256,10 @@ def attach_path_stats_to_trips(
         merged = dict(trip)
         merged["path_stats"] = stats
         out.append(merged)
+    if include_excursion and out:
+        from signals.binance_copy_trading.trip_path_excursion import attach_excursion_to_trips
+
+        return attach_excursion_to_trips(out, progress=progress)
     return out
 
 
