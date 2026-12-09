@@ -19,6 +19,9 @@ COPY_LIST_ROOT = "binance:copy"
 logger = logging.getLogger(__name__)
 
 
+_ESTIMATED_PX_KINDS = frozenset({"derived_notional_qty", "market_kline_1m"})
+
+
 def _has_fill_entry(sig: Dict[str, Any]) -> bool:
     try:
         return float(str(sig.get("entry") or "").strip() or 0) > 0
@@ -26,9 +29,22 @@ def _has_fill_entry(sig: Dict[str, Any]) -> bool:
         return bool(str(sig.get("entry") or "").strip())
 
 
+def _kept_old_real_entry(sig_old: Dict[str, Any], sig_new: Dict[str, Any]) -> bool:
+    """旧卡是成交均价、新记录只是补的信号时刻价 → 保留旧价。"""
+    return (
+        _has_fill_entry(sig_old)
+        and _has_fill_entry(sig_new)
+        and str(sig_old.get("entry_px_kind") or "") not in _ESTIMATED_PX_KINDS
+        and str(sig_new.get("entry_px_kind") or "") in _ESTIMATED_PX_KINDS
+    )
+
+
 def _merge_copy_signals(sig_old: Dict[str, Any], sig_new: Dict[str, Any]) -> Dict[str, Any]:
     sig = {**sig_old, **sig_new}
-    if _has_fill_entry(sig_old) and not _has_fill_entry(sig_new):
+    # 旧卡已有成交均价时，不用新记录补的「信号时刻价」覆盖
+    if _has_fill_entry(sig_old) and (
+        not _has_fill_entry(sig_new) or _kept_old_real_entry(sig_old, sig_new)
+    ):
         sig["entry"] = sig_old.get("entry")
         if sig_old.get("entries"):
             sig["entries"] = sig_old["entries"]
@@ -134,7 +150,13 @@ def sync_records_to_cards(
                     if sig_new.get(key) is not None:
                         sig[key] = sig_new[key]
                 merged["signal"] = sig
-                if card.get("text"):
+                kept_old_entry = (
+                    _kept_old_real_entry(sig_old, sig_new)
+                    and str(sig.get("entry") or "") == str(sig_old.get("entry") or "")
+                )
+                if kept_old_entry and "入场：" in str(existing.get("text") or ""):
+                    pass  # 保留旧卡已带成交均价的展示文案
+                elif card.get("text"):
                     merged["text"] = card["text"]
                 if card.get("raw_text"):
                     merged["raw_text"] = card["raw_text"]

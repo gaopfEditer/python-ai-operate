@@ -12,13 +12,28 @@ persist_cards: true
 push_enabled: false
 use_order_api: true
 backfill_max_records_per_lead: 950
-last_crawl_at: '2026-12-09T08:33:27+08:00'
+last_crawl_at: '2026-12-09T22:37:49+08:00'
 leads:
 - id: '5230099962881911809'
   name: IMPERIAL TRADE
   tip1: 15years of experience in forex & crypto trading.focus on risk management and
     protect the money, Trader also need rest to avoid over thinking, don't be greedy.
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5230099962881911809
+  enabled: true
+  favorite: true
+  autotrade: true
+- id: '5152672783936404993'
+  name: Alpha猎手2026
+  tip1: 专注市场alpha机会。 低杠杆或无杠杆操作，追求高赔率交易。 翻倍建议提取本金。 私域： 邀请码：GxX4BFys
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5152672783936404993
+  enabled: true
+  favorite: true
+  autotrade: true
+- id: '4532994172262753536'
+  name: Sky株式会社
+  tip1: '@0Xthaisky 领取私域跟单码✌️手续费%30超级返佣码893297596👈Web3 老兵 | 清华五道口金融MBA | 私募基金管理人 12年金融科技探索者。
+    曾作为牛币网创始人、人人矿場联合创始人亲历多轮牛熊。 深谙加密市场底层逻辑与传统资本运作，致力于在合规框架下探索数字资产的未来。 专注于宏观趋势与投研分析。点击进入币安聊天室获取更多信息。'
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/4532994172262753536
   enabled: true
   favorite: true
   autotrade: true
@@ -35,21 +50,16 @@ leads:
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5241753281755337728
   enabled: true
   favorite: true
-- id: '5256864043517141504'
-  name: 阿哲实记
-  tip1: 定比跟单！
-  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5256864043517141504
-  enabled: true
 - id: '5075281354358777856'
   name: 熬鹰资本
   tip1: 赚了就都提出去，超高杠杆，不建议跟
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5075281354358777856
   enabled: true
-- id: '4532994172262753536'
-  name: Sky株式会社
-  tip1: '@0Xthaisky 领取私域跟单码✌️手续费%30超级返佣码893297596👈Web3 老兵 | 清华五道口金融MBA | 私募基金管理人 12年金融科技探索者。
-    曾作为牛币网创始人、人人矿場联合创始人亲历多轮牛熊。 深谙加密市场底层逻辑与传统资本运作，致力于在合规框架下探索数字资产的未来。 专注于宏观趋势与投研分析。点击进入币安聊天室获取更多信息。'
-  url: https://www.binance.com/zh-CN/copy-trading/lead-details/4532994172262753536
+  favorite: true
+- id: '5256864043517141504'
+  name: 阿哲实记
+  tip1: 定比跟单！
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5256864043517141504
   enabled: true
 - id: '5261429206216458753'
   name: 爽翻翻
@@ -60,6 +70,7 @@ leads:
   name: 鎏渊
   tip1: 💯🤔
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5108371059752839168
+  favorite: true
   enabled: true
 - id: '5126298543040831233'
   name: Bran Brandon
@@ -96,11 +107,6 @@ leads:
   name: Buddyai
   tip1: ''
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5317357068392029697
-  enabled: true
-- id: '5152672783936404993'
-  name: Alpha猎手2026
-  tip1: 专注市场alpha机会。 低杠杆或无杠杆操作，追求高赔率交易。 翻倍建议提取本金。 私域： 邀请码：GxX4BFys
-  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5152672783936404993
   enabled: true
 - id: tg_4301813730
   name: 老恶魔

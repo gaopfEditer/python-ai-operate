@@ -402,6 +402,15 @@ def run_copy_trading_fetch(
         _log(progress, f"按回溯 {range_label(rk)} 过滤：{len(merged)}/{len(all_rows)}")
 
     preview_source = all_rows if all_rows else merged
+    # 跟单信号缺成交均价（CDP 时间线常无「均价」）→ 补信号时刻价格，避免气泡显示「入场：市价」
+    try:
+        from signals.binance_copy_trading.market_entry import fill_missing_signal_prices
+
+        fill_missing_signal_prices(preview_source, progress=progress)
+        if merged is not preview_source:
+            fill_missing_signal_prices(merged, progress=progress)
+    except Exception as e:  # noqa: BLE001 — 补价失败不影响入库
+        _log(progress, f"补信号时刻价格失败（继续）: {e}")
     backfill_trips: List[Dict[str, Any]] = []
     if not realtime_incremental and merged:
         from signals.binance_copy_trading.path_pnl import attach_path_stats_to_trips
