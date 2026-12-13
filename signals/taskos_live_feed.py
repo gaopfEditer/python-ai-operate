@@ -46,6 +46,62 @@ def _copy_autotrade_direct_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
+def _copy_cards_archive_direct_enabled() -> bool:
+    raw = os.environ.get("COPY_CARDS_ARCHIVE_DIRECT", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _copy_cards_for_archive(batch: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    try:
+        from signals.labels import is_trade_signal
+    except ImportError:
+        is_trade_signal = None  # type: ignore[assignment]
+    out: List[Dict[str, Any]] = []
+    for card in batch:
+        if not isinstance(card, dict):
+            continue
+        sm = str(card.get("source_mode") or "").lower()
+        modes = card.get("source_modes") if isinstance(card.get("source_modes"), list) else []
+        if sm != "binance_copy_trading" and "binance_copy_trading" not in modes:
+            continue
+        sig = card.get("signal") if isinstance(card.get("signal"), dict) else {}
+        if is_trade_signal and not is_trade_signal(sig):
+            continue
+        out.append(card)
+    return out
+
+
+def _post_copy_cards_archive_sync(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """带单交易卡 → collect:ui /cards 归档（与气泡同源 operate 卡）。"""
+    trade_cards = _copy_cards_for_archive(batch)
+    if not trade_cards:
+        return {"ok": True, "skipped": True, "reason": "no_copy_trade_cards"}
+    url = f"{_collect_ui_base()}/api/internal/copy-cards-archive"
+    body = json.dumps({"cards": trade_cards}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=COPY_AUTOTRADE_TIMEOUT_S) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return json.loads(raw) if raw.strip() else {"ok": True}
+            except json.JSONDecodeError:
+                return {"ok": True, "raw": raw[:200]}
+    except urllib.error.HTTPError as e:
+        snippet = ""
+        try:
+            snippet = e.read().decode("utf-8", errors="replace")[:200]
+        except OSError:
+            pass
+        return {"ok": False, "error": f"HTTP {e.code}", "body": snippet}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def _card_needs_immediate_copy_autotrade(card: Dict[str, Any]) -> bool:
     if not card.get("autotrade"):
         return False
@@ -189,6 +245,7 @@ def push_operate_cards(
         return {"ok": True, "skipped": True, "reason": "empty"}
 
     autotrade_out: Dict[str, Any] = {"ok": True, "skipped": True}
+    archive_out: Dict[str, Any] = {"ok": True, "skipped": True}
     if _copy_autotrade_direct_enabled():
         try:
             autotrade_out = _post_copy_autotrade_sync(batch)
@@ -200,6 +257,17 @@ def push_operate_cards(
                 )
         except Exception:
             logger.warning("带单 autotrade 直连异常", exc_info=True)
+    if _copy_cards_archive_direct_enabled():
+        try:
+            archive_out = _post_copy_cards_archive_sync(batch)
+            if archive_out.get("ok") is False:
+                logger.warning(
+                    "带单 /cards 归档直连失败（%d 张卡，入库与 live-feed 不受影响）: %s",
+                    len(batch),
+                    archive_out.get("error") or archive_out,
+                )
+        except Exception:
+            logger.warning("带单 /cards 归档直连异常", exc_info=True)
 
     if background:
         threading.Thread(
@@ -212,9 +280,13 @@ def push_operate_cards(
         out: Dict[str, Any] = {"ok": True, "queued": len(batch)}
         if isinstance(autotrade_out, dict) and not autotrade_out.get("skipped"):
             out["autotrade"] = autotrade_out
+        if isinstance(archive_out, dict) and not archive_out.get("skipped"):
+            out["cardsArchive"] = archive_out
         return out
     out = _post_sync(batch)
     _schedule_collect_copy_sig_sync()
     if isinstance(autotrade_out, dict) and not autotrade_out.get("skipped"):
         out["autotrade"] = autotrade_out
+    if isinstance(archive_out, dict) and not archive_out.get("skipped"):
+        out["cardsArchive"] = archive_out
     return out

@@ -82,6 +82,7 @@ const SIG_KOL_RT_LS = "sigKolRealtimePrefs";
 const SIG_CARDS_VIEW_LS = "sigCardsView";
 const SIG_BS_FEED_LS = "sigBsFeedView";
 const SIG_BS_PROFILE_LS = "sigBsProfileSelection";
+const SIG_COPY_LEAD_FILTER_LS = "sigCopyLeadFilterIds";
 const LAB_SESSION_KEY = "pai_lab_session";
 const LAB_SESSION_MAX_BYTES = 2.5 * 1024 * 1024;
 function readLabSession() {
@@ -6744,8 +6745,23 @@ function bind() {
   });
   $("#sigCopyLeadList")?.addEventListener("change", (e) => {
     if (e.target?.matches?.("[data-copy-lead-id]")) {
+      persistSigCopyLeadFilter();
       if (state.sigMode === "copy" || state.sigMode === "copy_bf") loadSignalCards();
     }
+  });
+  $("#btnSigCopyFilterAll")?.addEventListener("click", () => {
+    document.querySelectorAll("#sigCopyLeadList [data-copy-lead-id]").forEach((el) => {
+      el.checked = true;
+    });
+    persistSigCopyLeadFilter();
+    if (state.sigMode === "copy" || state.sigMode === "copy_bf") loadSignalCards();
+  });
+  $("#btnSigCopyFilterNone")?.addEventListener("click", () => {
+    document.querySelectorAll("#sigCopyLeadList [data-copy-lead-id]").forEach((el) => {
+      el.checked = false;
+    });
+    persistSigCopyLeadFilter();
+    if (state.sigMode === "copy" || state.sigMode === "copy_bf") loadSignalCards();
   });
   $("#sigFilterRange")?.addEventListener("change", () => {
     syncSigFilterCustomVisibility();
@@ -7660,6 +7676,40 @@ let _sigCopyLeadsCache = [];
 let _sigCopyPreviewCache = [];
 let _sigCopyLeadListSig = "";
 
+function readSigCopyLeadFilterLocal() {
+  try {
+    const raw = localStorage.getItem(SIG_COPY_LEAD_FILTER_LS);
+    if (!raw) return null;
+    const j = JSON.parse(raw);
+    return Array.isArray(j) ? j.map((x) => String(x)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistSigCopyLeadFilter() {
+  const ids = selectedSigCopyLeadIds();
+  try {
+    localStorage.setItem(SIG_COPY_LEAD_FILTER_LS, JSON.stringify(ids));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** @param {Record<string, unknown>} card */
+function copyLeadIdFromCard(card) {
+  const h = String(card?.user_handle || "").trim();
+  if (h.startsWith("copy-")) return h.slice(5);
+  const lid = String(card?.list_id || "");
+  if (lid.includes("binance:copy:")) {
+    const parts = lid.split(":");
+    return parts[parts.length - 1] || "";
+  }
+  const ex = String(card?.lead_id || card?.meta?.lead_id || "").trim();
+  if (ex) return ex;
+  return "";
+}
+
 async function loadSigCopyPanel() {
   const leadBox = $("#sigCopyLeadList");
   const hasLeadChips = leadBox?.querySelector?.("[data-copy-lead-id]");
@@ -7724,10 +7774,13 @@ function renderSigCopyLeadList(leads, { loading = false, err = "" } = {}) {
     );
     return;
   }
+  const saved = readSigCopyLeadFilterLocal();
   const prev = new Set(
-    Array.from(document.querySelectorAll("[data-copy-lead-id]"))
-      .filter((el) => el.checked)
-      .map((el) => String(el.getAttribute("data-copy-lead-id") || ""))
+    saved && saved.length
+      ? saved
+      : Array.from(document.querySelectorAll("#sigCopyLeadList [data-copy-lead-id]"))
+          .filter((el) => el.checked)
+          .map((el) => String(el.getAttribute("data-copy-lead-id") || ""))
   );
   const listSig = rows.map((l) => `${l.id}:${l.enabled !== false}`).join("|");
   if (listSig && listSig === _sigCopyLeadListSig && box.querySelector("[data-copy-lead-id]")) return;
@@ -7745,19 +7798,27 @@ function renderSigCopyLeadList(leads, { loading = false, err = "" } = {}) {
 }
 
 function filterCopyCardsBySelectedLeads(items) {
-  const all = document.querySelectorAll("[data-copy-lead-id]");
+  const all = document.querySelectorAll("#sigCopyLeadList [data-copy-lead-id]");
   if (!all.length) return Array.isArray(items) ? items : [];
   const ids = selectedSigCopyLeadIds();
-  if (!ids.length) return [];
+  if (!ids.length) return Array.isArray(items) ? items : [];
   if (ids.length >= all.length) return Array.isArray(items) ? items : [];
   const want = new Set(ids.map((x) => String(x)));
+  /** @type {Map<string, string>} */
+  const nameById = new Map();
+  for (const lead of _sigCopyLeadsCache || []) {
+    nameById.set(String(lead.id || ""), String(lead.name || "").trim());
+  }
   return (items || []).filter((c) => {
-    const h = String(c.user_handle || "").trim();
-    const lid = h.startsWith("copy-") ? h.slice(5) : "";
-    const fromList = String(c.list_id || "")
-      .split(":")
-      .pop();
-    return (lid && want.has(lid)) || (fromList && want.has(fromList));
+    const lid = copyLeadIdFromCard(c);
+    if (lid && want.has(lid)) return true;
+    const author = String(c.author || c.kol_name || "").trim();
+    if (author) {
+      for (const sel of ids) {
+        if (nameById.get(String(sel)) === author) return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -7778,7 +7839,7 @@ function renderSigCopyTripSummary(summary) {
 }
 
 function selectedSigCopyLeadIds() {
-  return Array.from(document.querySelectorAll("[data-copy-lead-id]"))
+  return Array.from(document.querySelectorAll("#sigCopyLeadList [data-copy-lead-id]"))
     .filter((el) => el.checked)
     .map((el) => el.getAttribute("data-copy-lead-id"))
     .filter(Boolean);
@@ -7792,13 +7853,10 @@ async function saveSigCopyConfig() {
       return;
     }
   }
-  const leads = (_sigCopyLeadsCache || []).map((l) => {
-    const el = document.querySelector(`[data-copy-lead-id="${CSS.escape(String(l.id))}"]`);
-    return {
-      ...l,
-      enabled: el ? el.checked : l.enabled !== false,
-    };
-  });
+  const leads = (_sigCopyLeadsCache || []).map((l) => ({
+    ...l,
+    enabled: l.enabled !== false,
+  }));
   const body = {
     max_records_per_lead: Number($("#sigCopyMaxRecords")?.value || 50),
     cycle_cutoff_hours: Number($("#sigCopyCycleCutoffHours")?.value || 24),
@@ -11406,9 +11464,16 @@ async function loadSignalCards(opts = {}) {
     if (onlyTrade && state.sigMode !== "copy_bf") url += "&trade=1";
     const filter = effectiveSigCardsFilter(collectSigCardsFilter());
     if (state.sigMode === "copy") {
-      const h = Math.max(1, Number($("#sigCopyCycleCutoffHours")?.value || 24) || 24);
-      const fromIso = new Date(Date.now() - h * 3600 * 1000).toISOString();
-      url += `&from=${encodeURIComponent(fromIso)}`;
+      const fr = normalizeSigBackfillRange(filter.range || "");
+      const useRange =
+        fr && fr !== "last_7d" && $("#sigFilterRange")?.value && $("#sigFilterRange").value !== "last_7d";
+      if (useRange) {
+        url += `&range=${encodeURIComponent(fr)}`;
+      } else {
+        const h = Math.max(1, Number($("#sigCopyCycleCutoffHours")?.value || 24) || 24);
+        const fromIso = new Date(Date.now() - h * 3600 * 1000).toISOString();
+        url += `&from=${encodeURIComponent(fromIso)}`;
+      }
     } else {
       const fr = normalizeSigBackfillRange(
         filter.range || $("#sigFilterRange")?.value || $("#sigCopyBfRange")?.value || "last_7d"
