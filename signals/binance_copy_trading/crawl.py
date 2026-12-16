@@ -446,6 +446,14 @@ def run_copy_trading_fetch(
         trips = pair_round_trips(preview_source)
         apply_settlement_to_records(trips, records=preview_source)
         _log(progress, f"开平配对 {len(trips)} 笔（列表展示）")
+        try:
+            from signals.binance_copy_trading.position_avg import attach_position_avg_for_leads
+
+            n_avg = attach_position_avg_for_leads(leads, preview_source, progress=progress)
+            if n_avg:
+                _log(progress, f"平仓卡附加 lead 持仓均价 {n_avg} 条")
+        except Exception as e:  # noqa: BLE001
+            _log(progress, f"持仓均价附加跳过: {e}")
 
     from signals.binance_copy_trading.cards_sync import record_to_card
     from signals.push import enrich_card_channel

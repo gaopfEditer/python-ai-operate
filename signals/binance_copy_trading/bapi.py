@@ -19,6 +19,12 @@ ORDER_HISTORY_URL = (
     "https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/"
     "lead-portfolio/order-history"
 )
+_LEAD_POSITION_URL_CANDIDATES = (
+    "https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/"
+    "lead-portfolio/current-position",
+    "https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/"
+    "lead-data/positions",
+)
 _LOCALE = "zh-CN"
 ProgressCb = Optional[Callable[[str], None]]
 
@@ -292,6 +298,42 @@ def fetch_lead_records_bapi(
     extra = f" · API total≈{api_total}" if api_total else ""
     _log(progress, f"  bapi 订单历史 {len(merged)} 条（portfolioId={pid}{extra}）")
     return merged[:max_items]
+
+
+def _position_rows_from_bapi_data(data: Any) -> List[Dict[str, Any]]:
+    if not _bapi_envelope_ok(data):
+        return []
+    blob = data.get("data")
+    if isinstance(blob, list):
+        return [x for x in blob if isinstance(x, dict)]
+    if isinstance(blob, dict):
+        for key in ("list", "positions", "positionList"):
+            lst = blob.get(key)
+            if isinstance(lst, list):
+                return [x for x in lst if isinstance(x, dict)]
+    return []
+
+
+def fetch_lead_position_rows(
+    portfolio_id: str,
+    *,
+    referer: str = "",
+) -> List[Dict[str, Any]]:
+    """带单员当前/部分平仓持仓（含 avgCost）。需 Cookie；任一候选 endpoint 成功即返回。"""
+    pid = str(portfolio_id or "").strip()
+    if not pid:
+        return []
+    ref = referer or f"https://www.binance.com/{_LOCALE}/copy-trading/lead-details/{pid}"
+    body: Dict[str, Any] = {"portfolioId": pid, "pageNumber": 1, "pageSize": 50}
+    for url in _LEAD_POSITION_URL_CANDIDATES:
+        try:
+            data = _http_json(url, method="POST", body=body, referer=ref)
+            rows = _position_rows_from_bapi_data(data)
+            if rows:
+                return rows
+        except Exception as exc:
+            logger.debug("lead position %s: %s", url, exc)
+    return []
 
 
 def ensure_binance_session(*, debugger_url: str = "", progress: ProgressCb = None) -> bool:
