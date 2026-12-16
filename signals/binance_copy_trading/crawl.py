@@ -297,13 +297,11 @@ def run_copy_trading_fetch(
                 api_ok = api_ok or bool(chunk)
             except Exception as e:
                 _log(progress, f"  bapi 失败: {e}")
-                if _env_flag("BINANCE_COPY_API_ONLY"):
-                    chunk = []
-                else:
-                    use_cdp = True
-                    all_rows = []
-                    break
                 chunk = []
+                if realtime_incremental or _env_flag("BINANCE_COPY_API_ONLY"):
+                    # 周期增量：单员失败不整轮回退 CDP（避免 chromedriver 问题拖垮全网入库/气泡）
+                    continue
+                use_cdp = True
             if realtime_incremental and is_known:
                 chunk, _stop = filter_newest_until_known(
                     chunk,
@@ -333,6 +331,8 @@ def run_copy_trading_fetch(
         if use_cdp and not all_rows:
             _log(progress, "带单：bapi 无数据或失败，回退 CDP 滚动…")
         elif api_primary and not use_cdp:
+            use_cdp = False
+        if api_primary and realtime_incremental and all_rows:
             use_cdp = False
 
     if use_cdp:

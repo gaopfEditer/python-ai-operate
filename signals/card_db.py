@@ -4,18 +4,32 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-STORE_DIR = PROJECT_ROOT / "output" / "signals"
-DB_PATH = STORE_DIR / "cards.db"
+
+
+def _resolve_cards_db_path() -> Path:
+    raw = os.environ.get("SIGNALS_CARDS_DB", "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (PROJECT_ROOT / "output" / "signals" / "cards.db").resolve()
+
+
+DB_PATH = _resolve_cards_db_path()
+STORE_DIR = DB_PATH.parent
 _LOCK = threading.RLock()
+_CONN_LOCK = threading.RLock()
+_SHARED_CONN: Optional[sqlite3.Connection] = None
+_CONNECT_DEPTH = 0
 _MIGRATED = False
 
 _USER_PATH_SKIP = frozenset(
@@ -304,19 +318,81 @@ def _row_to_card(row: sqlite3.Row) -> Dict[str, Any]:
     return card
 
 
+def _open_sqlite() -> sqlite3.Connection:
+    store = STORE_DIR
+    store.mkdir(parents=True, exist_ok=True)
+    if not os.access(store, os.W_OK):
+        raise sqlite3.OperationalError(f"signals db directory not writable: {store}")
+    db_file = DB_PATH
+    last_err: Optional[sqlite3.OperationalError] = None
+    for attempt in range(6):
+        try:
+            return sqlite3.connect(
+                str(db_file), timeout=30, check_same_thread=False
+            )
+        except sqlite3.OperationalError as exc:
+            last_err = exc
+            msg = str(exc).lower()
+            if attempt < 5 and ("unable to open" in msg or "locked" in msg):
+                time.sleep(0.08 * (attempt + 1))
+                continue
+            hint = ""
+            if "unable to open" in msg:
+                hint = " (若 store 可写，常见原因为进程 EMFILE/打开文件数耗尽)"
+            raise sqlite3.OperationalError(
+                f"{exc} (db={db_file}, store_writable={os.access(store, os.W_OK)}){hint}"
+            ) from exc
+    raise last_err or sqlite3.OperationalError(f"unable to open database file (db={db_file})")
+
+
+def _shared_connection() -> sqlite3.Connection:
+    global _SHARED_CONN
+    with _CONN_LOCK:
+        if _SHARED_CONN is None:
+            conn = _open_sqlite()
+            conn.row_factory = sqlite3.Row
+            _SHARED_CONN = conn
+        return _SHARED_CONN
+
+
+def reset_shared_connection() -> None:
+    """测试或恢复用：关闭并丢弃进程内复用连接。"""
+    global _SHARED_CONN, _CONNECT_DEPTH
+    with _CONN_LOCK:
+        if _SHARED_CONN is not None:
+            try:
+                _SHARED_CONN.close()
+            except Exception:
+                pass
+        _SHARED_CONN = None
+        _CONNECT_DEPTH = 0
+
+
 @contextmanager
 def connect():
-    STORE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=30)
-    conn.row_factory = sqlite3.Row
+    global _CONNECT_DEPTH
+    try:
+        STORE_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise sqlite3.OperationalError(
+            f"cannot create signals db directory {STORE_DIR}: {exc}"
+        ) from exc
+
+    with _CONN_LOCK:
+        conn = _shared_connection()
+        _CONNECT_DEPTH += 1
+        depth = _CONNECT_DEPTH
     try:
         yield conn
-        conn.commit()
+        if depth == 1:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if depth == 1:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        with _CONN_LOCK:
+            _CONNECT_DEPTH = max(0, _CONNECT_DEPTH - 1)
 
 
 def init_db() -> Path:

@@ -190,14 +190,23 @@ def load_state() -> Dict[str, Any]:
 
 
 def save_state(state: Dict[str, Any]) -> None:
+    from utils.atomic_io import write_text_atomic
+
     ensure_dirs()
     payload = dict(state or {})
     payload["updated_at"] = _now_iso()
+    body = json.dumps(payload, ensure_ascii=False, indent=2)
     with _LOCK:
-        STATE_PATH.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        try:
+            write_text_atomic(STATE_PATH, body)
+        except OSError as exc:
+            if exc.errno == 24:
+                from utils.fd_limits import raise_nofile_limit
+
+                raise_nofile_limit(minimum=16384)
+                write_text_atomic(STATE_PATH, body)
+            else:
+                raise
 
 
 def get_config() -> Dict[str, Any]:

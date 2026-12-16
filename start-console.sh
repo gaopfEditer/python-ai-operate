@@ -2,6 +2,9 @@
 set -e
 cd "$(dirname "$0")"
 
+# 多路周期抓取 + CDP 时易触及默认 nofile 256 → EMFILE（SQLite/state.json 连锁报错）
+ulimit -n 16384 2>/dev/null || ulimit -n 8192 2>/dev/null || true
+
 echo "============================================================"
 echo "  TrendRadar Console 一键启动"
 echo "============================================================"
@@ -17,7 +20,10 @@ echo "============================================================"
 echo ""
 
 if command -v uv >/dev/null 2>&1; then
-  uv run python console.py --host 127.0.0.1 --port 8787
-else
-  python3 console.py --host 127.0.0.1 --port 8787
+  exec uv run python console.py --host 127.0.0.1 --port 8787
 fi
+MINIFORGE_PY="/opt/homebrew/Caskroom/miniforge/base/bin/python3"
+if [[ -x "$MINIFORGE_PY" ]]; then
+  exec "$MINIFORGE_PY" console.py --host 127.0.0.1 --port 8787
+fi
+exec python3 console.py --host 127.0.0.1 --port 8787

@@ -12,7 +12,7 @@ persist_cards: true
 push_enabled: false
 use_order_api: true
 backfill_max_records_per_lead: 950
-last_crawl_at: '2026-12-11T23:33:33+08:00'
+last_crawl_at: '2026-12-16T08:33:03+08:00'
 leads:
 - id: '5230099962881911809'
   name: IMPERIAL TRADE
@@ -56,7 +56,7 @@ leads:
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5075281354358777856
   enabled: true
   favorite: true
-- id: "5298756035999092224"
+- id: '5298756035999092224'
   name: Tony梭哈小号
   tip1: Telegram 实盘监控（虚拟带单员）
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5298756035999092224
@@ -77,6 +77,7 @@ leads:
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5108371059752839168
   enabled: true
   favorite: true
+  autotrade: true
 - id: '5126298543040831233'
   name: Bran Brandon
   tip1: 私域和公域开单几乎一样。翻倍出本老板们，盈亏自负，不要怨天尤人。有回撤很正常。
@@ -98,6 +99,7 @@ leads:
   tip1: 满人跟私域 或 爽歪歪了呀公域 请把Tradfi✔，建议定比跟单不设止损。稍微亏损不要跳车会打回来的！
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5170016259600335617
   enabled: true
+  autotrade: true
 - id: '5121809002771580416'
   name: 海上方舟
   tip1: 【小号：马丁一号、马丁二号】 （中低风险，稳定复利，低倍小仓位） “建议定比跟单，月目标收益率20％，细水长流。” 【严控风险，耐心复利，低倍小仓位】
@@ -113,6 +115,7 @@ leads:
   tip1: ''
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5317357068392029697
   enabled: true
+  autotrade: true
 - id: tg_4301813730
   name: 老恶魔
   tip1: Telegram 实盘监控（虚拟带单员，数据来自 TG 解析）

@@ -5397,8 +5397,10 @@ def _free_port(port: int, log=print) -> None:
 
 def run_server(host: str = "127.0.0.1", port: int = 8787, open_browser: bool = False) -> None:
     from utils.stdio_encoding import ensure_utf8_stdio, safe_print
+    from utils.fd_limits import raise_nofile_limit
 
     ensure_utf8_stdio()
+    raise_nofile_limit(minimum=16384)
     if not os.environ.get("CARDS_API_KEY", "").strip():
         try:
             from signals.push import resolve_cards_api_key

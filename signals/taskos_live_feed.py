@@ -18,6 +18,17 @@ TIMEOUT_S = 4.0
 COPY_AUTOTRADE_TIMEOUT_S = 45.0
 _COLLECT_UI_BASE = ""
 _COLLECT_DEBOUNCE_S = 45.0
+
+
+def _feed_timeout_seconds(batch_len: int) -> float:
+    raw = os.environ.get("TASKOS_LIVE_FEED_TIMEOUT", "").strip()
+    if raw:
+        try:
+            return max(1.0, float(raw))
+        except ValueError:
+            pass
+    # 大批量映射 priority_card 时 4s 易超时，按条数放宽（封顶 120s）
+    return min(120.0, max(TIMEOUT_S, TIMEOUT_S + int(batch_len or 0) * 0.2))
 _collect_sync_lock = threading.Lock()
 _collect_sync_scheduled = False
 
@@ -200,7 +211,8 @@ def _post_sync(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
         headers["X-Relay-Secret"] = token
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+        tout = _feed_timeout_seconds(len(batch))
+        with urllib.request.urlopen(req, timeout=tout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             try:
                 return json.loads(raw) if raw.strip() else {"ok": True}
@@ -214,7 +226,10 @@ def _post_sync(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
             pass
         return {"ok": False, "error": f"HTTP {e.code}", "body": snippet}
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        err = str(e)
+        if "timed out" in err.lower():
+            return {"ok": False, "error": f"timed out after {_feed_timeout_seconds(len(batch)):.0f}s"}
+        return {"ok": False, "error": err}
 
 
 def _post_background(batch: List[Dict[str, Any]]) -> None:
