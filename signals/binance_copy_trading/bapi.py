@@ -19,11 +19,9 @@ ORDER_HISTORY_URL = (
     "https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/"
     "lead-portfolio/order-history"
 )
-_LEAD_POSITION_URL_CANDIDATES = (
+POSITION_HISTORY_URL = (
     "https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/"
-    "lead-portfolio/current-position",
-    "https://www.binance.com/bapi/futures/v1/friendly/future/copy-trade/"
-    "lead-data/positions",
+    "lead-portfolio/position-history"
 )
 _LOCALE = "zh-CN"
 ProgressCb = Optional[Callable[[str], None]]
@@ -314,26 +312,59 @@ def _position_rows_from_bapi_data(data: Any) -> List[Dict[str, Any]]:
     return []
 
 
+def fetch_position_history_page(
+    portfolio_id: str,
+    *,
+    page_number: int = 1,
+    page_size: int = 50,
+    referer: str = "",
+) -> Tuple[List[Dict[str, Any]], int]:
+    pid = str(portfolio_id or "").strip()
+    if not pid:
+        return [], 0
+    ref = referer or f"https://www.binance.com/{_LOCALE}/copy-trading/lead-details/{pid}"
+    body: Dict[str, Any] = {
+        "portfolioId": pid,
+        "pageNumber": max(1, int(page_number)),
+        "pageSize": max(1, min(int(page_size), 50)),
+    }
+    data = _http_json(POSITION_HISTORY_URL, method="POST", body=body, referer=ref)
+    if not _bapi_envelope_ok(data):
+        raise RuntimeError(_bapi_error_message(data))
+    blob = data.get("data") if isinstance(data.get("data"), dict) else {}
+    items = blob.get("list") if isinstance(blob.get("list"), list) else []
+    total = int(blob.get("total") or 0)
+    out = [x for x in items if isinstance(x, dict)]
+    return out, total
+
+
 def fetch_lead_position_rows(
     portfolio_id: str,
     *,
     referer: str = "",
+    max_pages: int = 40,
 ) -> List[Dict[str, Any]]:
-    """带单员当前/部分平仓持仓（含 avgCost）。需 Cookie；任一候选 endpoint 成功即返回。"""
+    """lead-portfolio/position-history（含 Partially Closed 的 avgCost）。需 Cookie。"""
     pid = str(portfolio_id or "").strip()
     if not pid:
         return []
-    ref = referer or f"https://www.binance.com/{_LOCALE}/copy-trading/lead-details/{pid}"
-    body: Dict[str, Any] = {"portfolioId": pid, "pageNumber": 1, "pageSize": 50}
-    for url in _LEAD_POSITION_URL_CANDIDATES:
-        try:
-            data = _http_json(url, method="POST", body=body, referer=ref)
-            rows = _position_rows_from_bapi_data(data)
-            if rows:
-                return rows
-        except Exception as exc:
-            logger.debug("lead position %s: %s", url, exc)
-    return []
+    merged: List[Dict[str, Any]] = []
+    total = 0
+    pages = max(1, min(int(max_pages), 80))
+    for step in range(1, pages + 1):
+        chunk, api_total = fetch_position_history_page(
+            pid, page_number=step, page_size=50, referer=referer
+        )
+        if api_total:
+            total = api_total
+        if not chunk:
+            break
+        merged.extend(chunk)
+        if len(chunk) < 50:
+            break
+        if total > 0 and len(merged) >= total:
+            break
+    return merged
 
 
 def ensure_binance_session(*, debugger_url: str = "", progress: ProgressCb = None) -> bool:

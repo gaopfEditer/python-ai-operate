@@ -6,6 +6,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from signals.binance_copy_trading.round_trips import _CLOSE, _symbol
+from signals.binance_copy_trading.store import record_publish_dt
 
 logger = logging.getLogger(__name__)
 ProgressCb = Optional[Callable[[str], None]]
@@ -58,30 +59,73 @@ def _position_side_token(rec: Dict[str, Any]) -> str:
     return ""
 
 
+def _ms_from_api(raw: Any) -> Optional[int]:
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if n < 10_000_000_000:
+        n *= 1000
+    return n
+
+
+def _row_opened_ms(row: Dict[str, Any]) -> Optional[int]:
+    for key in ("opened", "openTime", "openedAt", "open_time"):
+        ms = _ms_from_api(row.get(key))
+        if ms is not None:
+            return ms
+    return None
+
+
+def _row_closed_ms(row: Dict[str, Any]) -> Optional[int]:
+    for key in ("closed", "closeTime", "closedAt", "close_time"):
+        raw = row.get(key)
+        if raw in (None, "", 0, "0"):
+            return None
+        ms = _ms_from_api(raw)
+        if ms is not None:
+            return ms
+    return None
+
+
+def _side_matches_row(row: Dict[str, Any], side: str) -> bool:
+    ps = str(side or "").strip().upper()
+    rps = str(
+        row.get("positionSide") or row.get("side") or row.get("holdSide") or ""
+    ).strip().upper()
+    if not ps or not rps:
+        return True
+    if ps == "SHORT":
+        return rps in ("SHORT", "SELL")
+    if ps == "LONG":
+        return rps in ("LONG", "BUY")
+    return rps == ps
+
+
 def _match_position_avg(
     positions: List[Dict[str, Any]],
     symbol: str,
     side: str,
+    close_time_ms: Optional[int],
 ) -> Optional[float]:
     sym = str(symbol or "").strip().upper()
-    ps = str(side or "").strip().upper()
-    if not sym:
+    if not sym or close_time_ms is None:
         return None
-    best: Optional[Tuple[int, float]] = None
+    best: Optional[Tuple[int, int, float]] = None
     for row in positions:
         if not isinstance(row, dict):
             continue
         rsym = str(row.get("symbol") or row.get("contractSymbol") or "").strip().upper()
         if rsym and rsym != sym:
             continue
-        rps = str(
-            row.get("positionSide") or row.get("side") or row.get("holdSide") or ""
-        ).strip().upper()
-        if ps and rps and rps not in (ps, ps[:1]):
-            if ps == "SHORT" and rps not in ("SHORT", "SELL"):
-                continue
-            if ps == "LONG" and rps not in ("LONG", "BUY"):
-                continue
+        if not _side_matches_row(row, side):
+            continue
+        opened = _row_opened_ms(row)
+        if opened is None or opened > close_time_ms:
+            continue
+        closed = _row_closed_ms(row)
+        if closed is not None and closed < close_time_ms:
+            continue
         avg = _positive_float(
             row.get("avgCost")
             or row.get("avg_cost")
@@ -91,13 +135,26 @@ def _match_position_avg(
         )
         if avg is None:
             continue
-        try:
-            updated = int(row.get("updateTime") or row.get("updatedAt") or row.get("ut") or 0)
-        except (TypeError, ValueError):
-            updated = 0
-        if best is None or updated >= best[0]:
-            best = (updated, avg)
-    return best[1] if best else None
+        span = (closed - opened) if closed is not None and closed >= opened else 2**62
+        if best is None or opened > best[0] or (opened == best[0] and span < best[1]):
+            best = (opened, span, avg)
+    return best[2] if best else None
+
+
+def _close_time_ms(rec: Dict[str, Any]) -> Optional[int]:
+    dt = record_publish_dt(rec)
+    if dt is not None:
+        return int(dt.timestamp() * 1000)
+    for key in ("bapi_order_time", "orderUpdateTime", "published_ms"):
+        ms = _ms_from_api(rec.get(key))
+        if ms is not None:
+            return ms
+    sig = rec.get("signal") if isinstance(rec.get("signal"), dict) else {}
+    for key in ("published_ms", "order_time"):
+        ms = _ms_from_api(sig.get(key))
+        if ms is not None:
+            return ms
+    return None
 
 
 def attach_position_avg_to_close_records(
@@ -135,7 +192,8 @@ def attach_position_avg_to_close_records(
             continue
         sym = _symbol(rec)
         side = _position_side_token(rec)
-        avg = _match_position_avg(positions, sym, side)
+        close_ms = _close_time_ms(rec)
+        avg = _match_position_avg(positions, sym, side, close_ms)
         if avg is None:
             continue
         sig = dict(rec.get("signal") or {})
