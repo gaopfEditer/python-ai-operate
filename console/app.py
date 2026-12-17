@@ -21,7 +21,9 @@ import uuid
 import webbrowser
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
+
+from console.bounded_http import BoundedThreadingHTTPServer, default_max_request_threads
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
@@ -4513,15 +4515,19 @@ def handle_api(
             normalize_summary_range,
             summary_from_state,
         )
-        from signals.binance_copy_trading.store import load_config, load_state
+        from signals.binance_copy_trading.store import StoreBusyError, load_config, load_state
 
         range_raw = (query.get("range") or query.get("backfill_range") or [""])[0]
         range_key = normalize_summary_range(range_raw)
-        st = load_state()
+        try:
+            st = load_state()
+            cfg = load_config()
+        except StoreBusyError as e:
+            return _json_bytes({"success": False, "error": str(e)}, status=503)
         return _json_bytes(
             {
                 "success": True,
-                "config": load_config(),
+                "config": cfg,
                 "state": st,
                 "round_trip_summary": summary_from_state(st, range_key=range_key),
                 "cycle": bct_cycle_status(),
@@ -4612,8 +4618,13 @@ def handle_api(
 
     if path == "/api/signals/binance-copy/cycle" and method == "GET":
         from signals.binance_copy_trading.cycle_watcher import status as bct_cycle_status
+        from signals.binance_copy_trading.store import StoreBusyError
 
-        return _json_bytes({"success": True, "cycle": bct_cycle_status()})
+        try:
+            cycle = bct_cycle_status()
+        except StoreBusyError as e:
+            return _json_bytes({"success": False, "error": str(e)}, status=503)
+        return _json_bytes({"success": True, "cycle": cycle})
 
     if path == "/api/signals/binance-copy/cycle" and method == "POST":
         from signals.binance_copy_trading.cycle_watcher import (
@@ -5486,12 +5497,16 @@ def run_server(host: str = "127.0.0.1", port: int = 8787, open_browser: bool = F
     except Exception as e:
         safe_print(f" task-os 实时关注调度跳过: {e}")
     _free_port(port, log=safe_print)
-    server = ThreadingHTTPServer((host, port), ConsoleHandler)
+    max_http = default_max_request_threads()
+    server = BoundedThreadingHTTPServer(
+        (host, port), ConsoleHandler, max_request_threads=max_http
+    )
     url = f"http://{host}:{port}/"
     safe_print("=" * 60)
     safe_print(" TrendRadar Console")
     safe_print("=" * 60)
     safe_print(f" 地址: {url}")
+    safe_print(f" HTTP 并发上限: {max_http} 路（环境变量 CONSOLE_HTTP_MAX_THREADS 可调）")
     safe_print(" 功能: 列表信号(分时CDP) / 语料库 / Prompt 创作 / CDP 发布")
     try:
         from utils.crawl_cdp import resolve_crawl_debugger_url

@@ -34,7 +34,7 @@ def _set_status(**kwargs: Any) -> None:
 
 
 def next_cycle_wait_seconds(cfg: Optional[Dict[str, Any]] = None) -> int:
-    cfg = cfg or load_config()
+    cfg = cfg or load_config(lock_timeout_sec=0)
     lo = max(1, int(cfg.get("cycle_min_minutes") or 5))
     hi = max(lo, int(cfg.get("cycle_max_minutes") or 15))
     return random.randint(lo * 60, hi * 60)
@@ -61,7 +61,7 @@ def _run_once() -> Dict[str, Any]:
     from signals.binance_copy_trading.crawl import run_copy_trading_fetch
     from signals.control import RunControl, register, unregister
 
-    cfg = load_config()
+    cfg = load_config(lock_timeout_sec=0)
     with _LOCK:
         if _RUNNING_JOB:
             return {"success": False, "error": "已有一轮在跑"}
@@ -82,7 +82,7 @@ def _run_once() -> Dict[str, Any]:
         )
         now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
         if result.get("success"):
-            save_config({**load_config(), "last_crawl_at": now})
+            save_config({**load_config(lock_timeout_sec=0), "last_crawl_at": now})
         _set_status(
             last_run_at=now,
             last_status="ok" if result.get("success") else "error",
@@ -104,14 +104,14 @@ def _run_once() -> Dict[str, Any]:
 def _loop() -> None:
     print("[copy-trade-cycle] 周期抓取已启动", flush=True)
     while not _STOP.is_set():
-        cfg = load_config()
+        cfg = load_config(lock_timeout_sec=0)
         if not cfg.get("cycle_enabled"):
             _set_status(cycle_enabled=False, alive=True, next_wait_seconds=None, active_job_id="")
             if _STOP.wait(5.0):
                 break
             continue
         _run_once()
-        if _STOP.is_set() or not load_config().get("cycle_enabled"):
+        if _STOP.is_set() or not load_config(lock_timeout_sec=0).get("cycle_enabled"):
             continue
         wait = next_cycle_wait_seconds()
         next_run = (datetime.now(timezone.utc).astimezone() + timedelta(seconds=wait)).isoformat(
@@ -120,7 +120,7 @@ def _loop() -> None:
         _set_status(cycle_enabled=True, alive=True, next_wait_seconds=wait, next_run_at=next_run)
         end = time.time() + wait
         while time.time() < end and not _STOP.is_set():
-            if not load_config().get("cycle_enabled"):
+            if not load_config(lock_timeout_sec=0).get("cycle_enabled"):
                 break
             chunk = min(15.0, max(1.0, end - time.time()))
             if _STOP.wait(chunk):
@@ -131,7 +131,7 @@ def _loop() -> None:
 
 def start_cycle_watcher(*, force: bool = False) -> Dict[str, Any]:
     global _THREAD
-    cfg = load_config()
+    cfg = load_config(lock_timeout_sec=0)
     if not force and not cfg.get("cycle_enabled"):
         return status()
     with _LOCK:
@@ -148,7 +148,7 @@ def stop_cycle_watcher() -> None:
 
 
 def set_cycle(enabled: bool) -> Dict[str, Any]:
-    cfg = load_config()
+    cfg = load_config(lock_timeout_sec=0)
     cfg["cycle_enabled"] = bool(enabled)
     save_config(cfg)
     if enabled:
