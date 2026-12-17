@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -12,11 +13,17 @@ import yaml
 
 from signals.backfill_range import BACKFILL_RANGE_LABELS, resolve_backfill_since
 from signals.binance_copy_trading.parse import lead_id_from_url, parse_time_label
+from utils.thread_locks import LockTimeoutError, lock_timeout
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = PROJECT_ROOT / "config" / "binance_copy_trading_signals.yaml"
 STATE_PATH = PROJECT_ROOT / "output" / "signals" / "binance_copy_trading_state.json"
 _LOCK = threading.RLock()
+DEFAULT_LOCK_WAIT_SEC = float(os.environ.get("BCT_STORE_LOCK_TIMEOUT_SEC", "3") or 3)
+
+
+class StoreBusyError(LockTimeoutError):
+    """带单配置/状态文件锁等待超时。"""
 
 
 def lead_bool_flag(value: Any) -> bool:
@@ -142,14 +149,16 @@ def default_config() -> Dict[str, Any]:
     }
 
 
-def load_config() -> Dict[str, Any]:
-    with _LOCK:
-        if not CONFIG_PATH.is_file():
-            return default_config()
-        try:
-            raw = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")) or {}
-        except Exception:
-            return default_config()
+def _read_config_file() -> Any:
+    if not CONFIG_PATH.is_file():
+        return None
+    try:
+        return yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return None
+
+
+def _normalize_config(raw: Any) -> Dict[str, Any]:
     cfg = default_config()
     if isinstance(raw, dict):
         cfg.update({k: raw[k] for k in cfg if k in raw})
@@ -166,6 +175,22 @@ def load_config() -> Dict[str, Any]:
         norm_leads.append({**lead, **normalize_lead_entry(lead)})
     cfg["leads"] = norm_leads
     return cfg
+
+
+def load_config(*, lock_timeout_sec: Optional[float] = None) -> Dict[str, Any]:
+    timeout = DEFAULT_LOCK_WAIT_SEC if lock_timeout_sec is None else float(lock_timeout_sec)
+    if timeout <= 0:
+        with _LOCK:
+            raw = _read_config_file()
+    else:
+        try:
+            with lock_timeout(_LOCK, timeout, name="binance_copy_trading.store"):
+                raw = _read_config_file()
+        except LockTimeoutError as e:
+            raise StoreBusyError(str(e)) from e
+    if raw is None:
+        return default_config()
+    return _normalize_config(raw)
 
 
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -202,10 +227,9 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     sink = dict(payload)
     sink["leads"] = yaml_leads
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(
-        yaml.safe_dump(sink, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
-    )
+    body = yaml.safe_dump(sink, allow_unicode=True, sort_keys=False)
+    with _LOCK:
+        CONFIG_PATH.write_text(body, encoding="utf-8")
     return payload
 
 
@@ -218,14 +242,28 @@ def _empty_state() -> Dict[str, Any]:
     }
 
 
-def load_state() -> Dict[str, Any]:
-    with _LOCK:
-        if not STATE_PATH.is_file():
-            return _empty_state()
+def load_state(*, lock_timeout_sec: Optional[float] = None) -> Dict[str, Any]:
+    timeout = DEFAULT_LOCK_WAIT_SEC if lock_timeout_sec is None else float(lock_timeout_sec)
+    raw: Any = {}
+    if timeout <= 0:
+        with _LOCK:
+            if not STATE_PATH.is_file():
+                return _empty_state()
+            try:
+                raw = json.loads(STATE_PATH.read_text(encoding="utf-8")) or {}
+            except Exception:
+                return _empty_state()
+    else:
         try:
-            raw = json.loads(STATE_PATH.read_text(encoding="utf-8")) or {}
-        except Exception:
-            return _empty_state()
+            with lock_timeout(_LOCK, timeout, name="binance_copy_trading.state"):
+                if not STATE_PATH.is_file():
+                    return _empty_state()
+                try:
+                    raw = json.loads(STATE_PATH.read_text(encoding="utf-8")) or {}
+                except Exception:
+                    return _empty_state()
+        except LockTimeoutError as e:
+            raise StoreBusyError(str(e)) from e
     if not isinstance(raw, dict):
         return _empty_state()
     return raw
@@ -235,7 +273,9 @@ def save_state(st: Dict[str, Any]) -> None:
     payload = dict(st or {})
     payload["updated_at"] = _now_iso()
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    body = json.dumps(payload, ensure_ascii=False, indent=2)
+    with _LOCK:
+        STATE_PATH.write_text(body, encoding="utf-8")
 
 
 def enabled_leads(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:

@@ -1067,59 +1067,94 @@ def _session_alive(sess: Dict[str, Any]) -> bool:
         return False
 
 
+def _dispose_session(sess: Optional[Dict[str, Any]]) -> None:
+    if not sess:
+        return
+    page = sess.get("page")
+    client = sess.get("client")
+    created_new = bool(sess.get("created_new"))
+    if page is not None:
+        try:
+            if created_new:
+                page.close()
+            else:
+                page.detach()
+        except Exception:
+            pass
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 def _acquire_list_page(list_url: str, *, progress: ProgressCb = None) -> Tuple[Any, Any]:
     """
     复用 Chrome 最后一个页签抓取列表，避免周期任务每次 Target.createTarget 新开 tab。
+    CDP 探测/导航不能在持有 _SESSION_LOCK 时执行，否则后台周期与 HTTP 会长时间堵在同一把锁上。
     """
+    global _SESSION
     from allnews_mornitor.cdp_browser import BackgroundTarget, _CdpClient, _browser_ws_url, _http_json
 
-    global _SESSION
+    def _navigate(sess: Dict[str, Any]) -> Tuple[Any, Any]:
+        _log(progress, f"CDP 复用会话页签 → {list_url}")
+        sess["page"].silent_navigate(list_url)
+        return sess["client"], sess["page"]
 
     with _SESSION_LOCK:
-        if _SESSION and _session_alive(_SESSION):
-            page = _SESSION["page"]
-            _log(progress, f"CDP 复用会话页签 → {list_url}")
-            page.silent_navigate(list_url)
-            return _SESSION["client"], page
+        cached = _SESSION
+    if cached and _session_alive(cached):
+        return _navigate(cached)
 
-        _close_session()
+    try:
+        _http_json("/json/version")
+    except Exception as e:
+        raise RuntimeError(
+            f"无法连接 Chrome CDP，请先 --remote-debugging-port=9223: {e}"
+        ) from e
 
+    client = _CdpClient(_browser_ws_url())
+    page = None
+    created_new = False
+    pages = _list_page_targets()
+
+    if pages:
+        tid = str(pages[-1].get("id") or "")
         try:
-            _http_json("/json/version")
-        except Exception as e:
-            raise RuntimeError(
-                f"无法连接 Chrome CDP，请先 --remote-debugging-port=9223: {e}"
-            ) from e
+            page = BackgroundTarget.attach(client, tid)
+            _log(
+                progress,
+                f"CDP 附着最后一个页签（未新建 tab，当前共 {len(pages)} 个）",
+            )
+        except Exception:
+            page = None
 
-        client = _CdpClient(_browser_ws_url())
-        page = None
-        created_new = False
-        pages = _list_page_targets()
+    if page is None:
+        page = BackgroundTarget.create(client, _SIGNALS_TAB_BLANK)
+        created_new = True
+        _log(progress, "CDP 无可用页签，建立后台专用标签（仅此一次）")
 
-        if pages:
-            tid = str(pages[-1].get("id") or "")
-            try:
-                page = BackgroundTarget.attach(client, tid)
-                _log(
-                    progress,
-                    f"CDP 附着最后一个页签（未新建 tab，当前共 {len(pages)} 个）",
-                )
-            except Exception:
-                page = None
+    candidate = {
+        "client": client,
+        "page": page,
+        "target_id": page.target_id,
+        "created_new": created_new,
+    }
 
-        if page is None:
-            page = BackgroundTarget.create(client, _SIGNALS_TAB_BLANK)
-            created_new = True
-            _log(progress, "CDP 无可用页签，建立后台专用标签（仅此一次）")
+    to_dispose: List[Optional[Dict[str, Any]]] = []
+    with _SESSION_LOCK:
+        if _SESSION and _session_alive(_SESSION):
+            to_dispose.append(candidate)
+            active = _SESSION
+        else:
+            to_dispose.append(_SESSION)
+            _SESSION = candidate
+            active = candidate
 
-        _SESSION = {
-            "client": client,
-            "page": page,
-            "target_id": page.target_id,
-            "created_new": created_new,
-        }
-        page.silent_navigate(list_url)
-        return client, page
+    for row in to_dispose:
+        _dispose_session(row)
+
+    return _navigate(active)
 
 
 def close_list_crawl_tab(*, log: ProgressCb = None) -> None:
