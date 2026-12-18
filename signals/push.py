@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -504,6 +505,22 @@ def build_request_meta(
     }
 
 
+def _cards_api_retry_count(api: Dict[str, Any]) -> int:
+    raw = api.get("max_retries", 2)
+    try:
+        return max(0, min(int(raw), 5))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _cards_api_should_retry(status: int) -> bool:
+    if status <= 0:
+        return True
+    if status in (408, 429, 500, 502, 503, 504):
+        return True
+    return False
+
+
 def post_card(
     payload: Dict[str, Any],
     *,
@@ -519,6 +536,8 @@ def post_card(
     key = resolve_cards_api_key(cfg)
     timeout = float(api.get("timeout_sec") or 15)
     request_meta = build_request_meta(payload, cfg=cfg)
+    max_retries = _cards_api_retry_count(api)
+    backoff = float(api.get("retry_backoff_sec") or 0.5)
 
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
@@ -528,58 +547,76 @@ def post_card(
     if key:
         headers["X-Cards-Api-Key"] = key
 
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            status = getattr(resp, "status", 200) or 200
+    last: Dict[str, Any] = {}
+    for attempt in range(max_retries + 1):
+        if attempt > 0:
+            time.sleep(min(backoff * attempt, 3.0))
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                status = getattr(resp, "status", 200) or 200
+                try:
+                    body = json.loads(raw) if raw else {}
+                except Exception:
+                    body = {"raw": raw}
+                ok = status in (200, 201) and (
+                    body.get("ok") is True or body.get("success") is True or status == 201
+                )
+                out = {
+                    "success": ok,
+                    "status": status,
+                    "response": body,
+                    "url": url,
+                    "request": request_meta,
+                    "payload": payload,
+                }
+                if not ok:
+                    out["error"] = _error_detail(status, None, body)
+                    out["error_detail"] = _friendly_cards_api_error(status, None, body)
+                if ok or not _cards_api_should_retry(int(status)):
+                    return out
+                last = out
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
             try:
-                body = json.loads(raw) if raw else {}
+                parsed = json.loads(err_body) if err_body else {}
             except Exception:
-                body = {"raw": raw}
-            ok = status in (200, 201) and (
-                body.get("ok") is True or body.get("success") is True or status == 201
-            )
-            out = {
-                "success": ok,
-                "status": status,
-                "response": body,
+                parsed = {"raw": err_body}
+            detail = _friendly_cards_api_error(e.code, str(e), parsed)
+            last = {
+                "success": False,
+                "status": e.code,
+                "error": str(e),
+                "error_detail": detail,
+                "response": parsed,
                 "url": url,
                 "request": request_meta,
                 "payload": payload,
             }
-            if not ok:
-                out["error"] = _error_detail(status, None, body)
-                out["error_detail"] = _friendly_cards_api_error(status, None, body)
-            return out
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-        try:
-            parsed = json.loads(err_body) if err_body else {}
-        except Exception:
-            parsed = {"raw": err_body}
-        detail = _friendly_cards_api_error(e.code, str(e), parsed)
-        return {
-            "success": False,
-            "status": e.code,
-            "error": str(e),
-            "error_detail": detail,
-            "response": parsed,
-            "url": url,
-            "request": request_meta,
-            "payload": payload,
-        }
-    except Exception as e:
-        detail = _error_detail(0, str(e), None)
-        return {
-            "success": False,
-            "status": 0,
-            "error": str(e),
-            "error_detail": detail,
-            "url": url,
-            "request": request_meta,
-            "payload": payload,
-        }
+            if not _cards_api_should_retry(int(e.code)):
+                return last
+        except Exception as e:
+            detail = _error_detail(0, str(e), None)
+            last = {
+                "success": False,
+                "status": 0,
+                "error": str(e),
+                "error_detail": detail,
+                "url": url,
+                "request": request_meta,
+                "payload": payload,
+            }
+            if attempt >= max_retries:
+                return last
+    return last or {
+        "success": False,
+        "status": 0,
+        "error": "push_failed",
+        "url": url,
+        "request": request_meta,
+        "payload": payload,
+    }
 
 
 def push_card_if_needed(

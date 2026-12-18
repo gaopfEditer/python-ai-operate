@@ -1,6 +1,6 @@
 # TrendRadar Agent 提示
 
-本仓库控制台为 **零构建** 的 `console/` 单页 + `console/app.py` API。
+本仓库控制台为 **零构建** 的 `console/` 单页 + `console/app.py` 入口；大块 API 已拆分：`signals_api.py`、`corpus_api.py`、`publish_console_api.py`、`realtime_api.py`、`posts_crawl_api.py`、`tweet_cards_api.py`，另见 `publish_api.py`（`/api/v1/publish`）。
 
 优化前端或其配套后端时：
 

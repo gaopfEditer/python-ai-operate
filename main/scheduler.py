@@ -17,7 +17,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from crawler.index import main as crawler_main
-from create.index import generate_article_by_topic
+from create.index import generate_article_by_topic, generate_content
 from public.index import publish_content
 from comment.index import main as comment_main, generate_comment
 

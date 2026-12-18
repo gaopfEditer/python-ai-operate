@@ -351,7 +351,7 @@ def upsert_card(card: Dict[str, Any]) -> Dict[str, Any]:
     seen = list(state.get("seen_tweet_ids") or [])
     if tid and tid not in seen:
         seen.append(tid)
-    state["seen_tweet_ids"] = seen[-5000:]
+    state["seen_tweet_ids"] = seen[-8000:]
     # cards 数组仅作兼容占位，主存储在 SQLite
     if not state.get("cards"):
         state["cards"] = []
@@ -368,7 +368,7 @@ def mark_seen(tweet_ids: List[str]) -> None:
         if t and t not in sset:
             seen.append(t)
             sset.add(t)
-    state["seen_tweet_ids"] = seen[-5000:]
+    state["seen_tweet_ids"] = seen[-8000:]
     save_state(state)
 
 

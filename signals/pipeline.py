@@ -23,7 +23,7 @@ from signals.store import (
     get_card_by_dedup,
     get_card_by_tweet_id,  # noqa: F401 — 兼容旧热加载/残留调用
     get_config,
-    is_seen,
+    is_stored_tweet,
     latest_window_end,
     list_url,
     parse_dt,
@@ -101,7 +101,7 @@ def run_list_signal_pipeline(
     limit = max(1, min(limit, 120))
     skip_nt = False
     reparse_seen = False
-    do_push = False
+    do_push = bool(cfg.get("push_enabled", False))
 
     save_config(
         {
@@ -163,7 +163,7 @@ def run_list_signal_pipeline(
             filtered_old += 1
             _log(progress, f"[过滤] 早于窗口 · {fmt_tweet_line(it)}")
             continue
-        if tid and is_seen(tid) and not reparse_seen:
+        if tid and is_stored_tweet(tid) and not reparse_seen:
             filtered_seen += 1
             _log(progress, f"[过滤] 已处理过 · {fmt_tweet_line(it)}")
             continue
@@ -696,7 +696,7 @@ def run_user_signal_pipeline(
             filtered_old += 1
             _log(progress, f"[过滤] 早于窗口 · {fmt_tweet_line(it)}")
             continue
-        if tid and is_seen(tid) and not reparse_seen:
+        if tid and is_stored_tweet(tid) and not reparse_seen:
             cached = get_card_by_dedup(
                 tweet_id=tid,
                 author=str(it.get("author") or ""),
