@@ -75,6 +75,13 @@ channels:
     name: "5块的糖"
     aliases: ["17zxhold"]
     enabled: true
+  "CryptoKangkang":
+    channelId: ""
+    channelName: "阿丁之预言家"
+    channelAvatar: ""
+    name: "阿丁之预言家"
+    aliases: ["CryptoKangkang"]
+    enabled: true
   tradermige:
     channelId: ""
     channelName: "米哥"

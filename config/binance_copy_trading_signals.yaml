@@ -12,7 +12,7 @@ persist_cards: true
 push_enabled: false
 use_order_api: true
 backfill_max_records_per_lead: 950
-last_crawl_at: '2026-12-21T00:10:58+08:00'
+last_crawl_at: '2026-12-28T21:02:26+08:00'
 leads:
 - id: '5230099962881911809'
   name: IMPERIAL TRADE
@@ -67,15 +67,15 @@ leads:
   tip1: Telegram 实盘监控（虚拟带单员）
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5298756035999092224
   enabled: true
-- id: '5256864043517141504'
-  name: 阿哲实记
-  tip1: 定比跟单！
-  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5256864043517141504
-  enabled: true
 - id: '5261429206216458753'
   name: 爽翻翻
   tip1: 必选跟单tradfi不然美股跟不上 定比跟单不设止损（请关注我的广场）金额不够可以跟爽翻天私域
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5261429206216458753
+  enabled: true
+- id: '5170016259600335617'
+  name: 爽翻天
+  tip1: 满人跟私域 或 爽歪歪了呀公域 请把Tradfi✔，建议定比跟单不设止损。稍微亏损不要跳车会打回来的！
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5170016259600335617
   enabled: true
 - id: '5108371059752839168'
   name: 鎏渊
@@ -99,17 +99,6 @@ leads:
   tip1: 币安手续费八折邀请码:JJMM888 11.4号用1500u滚仓到现在盈利10wu 准备了一万u带单挑战100wu 跟单请勾选Tradfi 中短线交易选手
     主打快准狠 擅长熊市交易 浮盈加仓干死狗庄 跟单请选择定比跟单 跟单有风险 切勿重仓 推荐使用闲置小资金尝试
   url: https://www.binance.com/zh-CN/copy-trading/lead-details/5305355976370339073
-  enabled: true
-- id: '5170016259600335617'
-  name: 爽翻天
-  tip1: 满人跟私域 或 爽歪歪了呀公域 请把Tradfi✔，建议定比跟单不设止损。稍微亏损不要跳车会打回来的！
-  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5170016259600335617
-  enabled: true
-  autotrade: true
-- id: '5121809002771580416'
-  name: 海上方舟
-  tip1: 【小号：马丁一号、马丁二号】 （中低风险，稳定复利，低倍小仓位） “建议定比跟单，月目标收益率20％，细水长流。” 【严控风险，耐心复利，低倍小仓位】
-  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5121809002771580416
   enabled: true
 - id: '4751838302089254401'
   name: 星辰BTC

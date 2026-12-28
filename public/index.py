@@ -264,11 +264,26 @@ def publish_content(
                     )
                     if shared_driver is not None:
                         publisher.driver = shared_driver
+                    # 推特专用格式：只改发到 X 的正文与标题；交易所平台仍用原始正文
+                    from public.platforms.x_post_format import format_x_post_text
+
+                    _x_raw = content.get('content', '') or content.get('text', '')
+                    _x_title = content.get('title', '') or ''
+                    _x_ok = True
+                    try:
+                        _x_text = format_x_post_text(_x_raw, _x_title, content)
+                    except Exception as _x_exc:  # noqa: BLE001
+                        logger.warning("推特格式整理失败，沿用原文: %s", _x_exc)
+                        _x_text = _x_raw
+                        _x_ok = False
+                    if _x_text != _x_raw:
+                        logger.info("推特正文已按推特格式整理（%d -> %d 字）", len(_x_raw or ''), len(_x_text or ''))
                     result = publisher.publish(
-                        text=content.get('content', '') or content.get('text', ''),
+                        text=_x_text,
                         media_paths=media,
                         submit=submit,
-                        title=content.get('title', ''),
+                        # 标题已并入推特正文（结算类）或对信号类无意义，避免 X 再把标题拼到首行
+                        title='' if _x_ok else _x_title,
                     )
                     pub_driver = getattr(publisher, "driver", None) or pub_driver
                 elif platform_type in ('binance_square', 'binance', 'square', 'okx', 'bitget', 'gate'):
