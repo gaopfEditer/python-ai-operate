@@ -184,6 +184,41 @@ def bloggers_summary() -> Dict[str, Any]:
     }
 
 
+def enabled_blogger_handles(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """channels 里 enabled≠false 的博主 handle（小写），作为默认抓取名单。"""
+    return [str(b["id"]) for b in list_bloggers(cfg)]
+
+
+def merge_crawl_handles(
+    explicit: Optional[List[Any]] = None,
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """YAML enabled 博主始终参与；explicit 可追加额外 handle（去重、小写）。"""
+    cfg = cfg or load_channels_config()
+    seen: set = set()
+    out: List[str] = []
+    for h in enabled_blogger_handles(cfg):
+        key = normalize_handle(str(h))
+        if key and key not in seen:
+            seen.add(key)
+            out.append(key)
+    for item in explicit or []:
+        if isinstance(item, dict):
+            raw = str(item.get("id") or item.get("handle") or item.get("profile_url") or "")
+        else:
+            raw = str(item or "")
+        key = normalize_handle(raw)
+        if not key:
+            from signals.store import parse_user_handle
+
+            key = normalize_handle(parse_user_handle(raw) or "")
+        if key and key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
 def resolve_blogger_targets(
     *,
     handles: Optional[List[Any]] = None,
@@ -214,14 +249,8 @@ def resolve_blogger_targets(
             }
         )
 
-    for item in handles or []:
-        if isinstance(item, dict):
-            _add(
-                str(item.get("id") or item.get("handle") or item.get("profile_url") or ""),
-                str(item.get("name") or ""),
-            )
-        else:
-            _add(str(item or ""))
+    for item in merge_crawl_handles(handles, cfg=cfg):
+        _add(item)
 
     if profile_url or user_handle:
         _add(str(profile_url or user_handle))

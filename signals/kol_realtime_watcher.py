@@ -43,6 +43,8 @@ def _interval_seconds(cfg: Optional[Dict[str, Any]] = None) -> int:
 
 
 def status() -> Dict[str, Any]:
+    from signals.push import merge_crawl_handles
+
     cfg = get_config()
     with _LOCK:
         snap = dict(_STATUS)
@@ -54,7 +56,7 @@ def status() -> Dict[str, Any]:
             "interval_min": int(cfg.get("kol_realtime_interval_min") or 15),
             "cutoff_hours": int(cfg.get("kol_realtime_cutoff_hours") or 24),
             "max_tweets": int(cfg.get("kol_realtime_max_tweets") or 40),
-            "handles": list(cfg.get("kol_realtime_handles") or []),
+            "handles": merge_crawl_handles(cfg.get("kol_realtime_handles") or []),
             "push_enabled": bool(cfg.get("kol_realtime_push_enabled")),
             "alive": bool(_THREAD and _THREAD.is_alive()),
             "running": _RUNNING_JOB,
@@ -72,10 +74,12 @@ def _run_once() -> Dict[str, Any]:
     from signals.control import RunControl, register, unregister
     from signals.pipeline import run_kol_realtime_batch
 
+    from signals.push import merge_crawl_handles
+
     cfg = get_config()
-    handles = [str(h).strip().lower() for h in (cfg.get("kol_realtime_handles") or []) if str(h).strip()]
+    handles = merge_crawl_handles(cfg.get("kol_realtime_handles") or [])
     if not handles:
-        return {"success": False, "error": "未选择 KOL"}
+        return {"success": False, "error": "channels 中无 enabled 博主，请在 signals_channels.yaml 配置"}
 
     with _LOCK:
         if _RUNNING_JOB:

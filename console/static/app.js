@@ -7151,9 +7151,8 @@ function renderSigUserBloggerList(items, selectedIds) {
     box.innerHTML = "";
     return;
   }
-  // 首次无缓存时默认全选，方便批量本月回溯
-  const localIds = readSigUserFormLocal().user_blogger_ids;
-  const useDefaultAll = selected.size === 0 && !Array.isArray(localIds);
+  // channels.yaml enabled 博主默认全选（与后端 merge_crawl_handles 一致）
+  const useDefaultAll = selected.size === 0;
   box.innerHTML = rows
     .map((b) => {
       const id = String(b.id || b.handle || "").toLowerCase();
@@ -9815,14 +9814,13 @@ async function runUserSignalsCrawl() {
   const handles = [...(form.user_blogger_ids || [])];
   if (form.user_handle) handles.push(form.user_handle);
   const uniq = [...new Set(handles.map((h) => String(h || "").toLowerCase()).filter(Boolean))];
-  if (!uniq.length) {
-    toast("请勾选博主或填写额外链接/@handle", "error");
-    return;
-  }
   if (btn) btn.disabled = true;
   await persistSigUserForm({ immediate: true });
-  const label = uniq.map((h) => `@${h}`).join("、");
-  setStatus($("#sigUserStatus"), `提交批量回溯（${uniq.length}）：${label}…`);
+  const label = uniq.length ? uniq.map((h) => `@${h}`).join("、") : "yaml enabled 博主";
+  setStatus(
+    $("#sigUserStatus"),
+    `提交批量回溯（${uniq.length || "默认"}）：${label}…`
+  );
   renderSigUserRunLog([]);
   setSigUserControlButtons({ running: false, paused: false });
   try {
@@ -10090,10 +10088,12 @@ function applySigKolRtForm(cfg, bloggers, rt) {
       ? bloggers.items
       : [];
   let selectedForUi;
-  if (Array.isArray(local.kol_realtime_handles)) {
+  if (Array.isArray(local.kol_realtime_handles) && local.kol_realtime_handles.length) {
     selectedForUi = local.kol_realtime_handles;
-  } else if (Array.isArray(cfg?.kol_realtime_handles)) {
+  } else if (Array.isArray(cfg?.kol_realtime_handles) && cfg.kol_realtime_handles.length) {
     selectedForUi = cfg.kol_realtime_handles;
+  } else if (Array.isArray(rt?.handles) && rt.handles.length) {
+    selectedForUi = rt.handles;
   } else {
     selectedForUi = undefined;
   }
@@ -10351,11 +10351,6 @@ async function pollSigKolRtInBackground() {
 }
 
 async function startSigKolRealtime() {
-  const ids = getSelectedSigKolRtIds();
-  if (!ids.length) {
-    toast("请至少选择一个 KOL", "error");
-    return;
-  }
   await persistSigKolRtForm({ immediate: true });
   const body = { ...collectSigKolRtForm(), enabled: true, new_session: true };
   const data = await api("/api/signals/kol-realtime", { method: "POST", body: JSON.stringify(body) });
@@ -10385,11 +10380,6 @@ async function stopSigKolRealtime() {
 }
 
 async function runSigKolRtOnce() {
-  const ids = getSelectedSigKolRtIds();
-  if (!ids.length) {
-    toast("请至少选择一个 KOL", "error");
-    return;
-  }
   await persistSigKolRtForm({ immediate: true });
   const form = collectSigKolRtForm();
   setSigKolRtControlButtons({ running: false, paused: false });

@@ -33,6 +33,26 @@ class TestFetchSourceLabeling(unittest.TestCase):
         self.assertEqual(p["timeOffset"], -1)
         self.assertEqual(p["filterType"], "ALL")
 
+    def test_merge_crawl_handles_includes_enabled_yaml_bloggers(self):
+        from signals.push import merge_crawl_handles, resolve_blogger_targets
+
+        cfg = {
+            "channels": {
+                "a": {"name": "A", "enabled": True},
+                "b": {"name": "B", "enabled": False},
+                "c": {"name": "C", "enabled": True},
+            }
+        }
+        merged = merge_crawl_handles([], cfg=cfg)
+        self.assertIn("a", merged)
+        self.assertIn("c", merged)
+        self.assertNotIn("b", merged)
+        merged2 = merge_crawl_handles(["extra_handle"], cfg=cfg)
+        self.assertIn("extra_handle", merged2)
+        targets = resolve_blogger_targets(handles=[], cfg=cfg)
+        ids = {t["id"] for t in targets}
+        self.assertEqual(ids, {"a", "c"})
+
     def test_binance_enrich_card_uses_yaml_profile_name(self):
         from signals.push import enrich_card_channel
 

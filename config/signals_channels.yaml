@@ -3,6 +3,7 @@
 # key = X handle（不含 @，大小写不敏感）
 # - channelId / channelName / channelAvatar：推送 Cards 用（channelId 空则走 default_channel）
 # - name / aliases / enabled / profile_url / notes：博主回溯用（enabled=false 不出现在名单）
+# - enabled=true：自动纳入 KOL 实时 / 推特回溯抓取（无需再在控制台勾选）
 # profile 默认 https://x.com/{key}
 
 cards_api:

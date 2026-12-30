@@ -132,10 +132,15 @@ def handle(
                 from signals.pipeline import run_kol_realtime_batch
                 from signals.store import get_config as gcfg
 
+                from signals.push import merge_crawl_handles
+
                 cfg = gcfg()
-                handles = body.get("handles") or cfg.get("kol_realtime_handles") or []
+                raw_handles = body.get("handles") if "handles" in body else cfg.get("kol_realtime_handles")
+                handles = merge_crawl_handles(
+                    raw_handles if isinstance(raw_handles, list) else []
+                )
                 result = run_kol_realtime_batch(
-                    handles=handles if isinstance(handles, list) else [],
+                    handles=handles,
                     cutoff_hours=int(body.get("cutoff_hours") or cfg.get("kol_realtime_cutoff_hours") or 24),
                     max_tweets=int(body.get("max_tweets") or cfg.get("kol_realtime_max_tweets") or 40),
                     session_id=str(body.get("session_id") or cfg.get("kol_realtime_session_id") or ""),

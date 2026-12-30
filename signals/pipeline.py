@@ -526,16 +526,11 @@ def run_kol_realtime_batch(
     progress: ProgressCb = None,
     control: Optional[RunControl] = None,
 ) -> Dict[str, Any]:
-    uniq = []
-    seen: set[str] = set()
-    for h in handles or []:
-        key = str(h or "").strip().lower().lstrip("@")
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        uniq.append(key)
+    from signals.push import merge_crawl_handles
+
+    uniq = merge_crawl_handles(handles or [])
     if not uniq:
-        return {"success": False, "error": "未选择 KOL"}
+        return {"success": False, "error": "channels 中无 enabled 博主，请在 signals_channels.yaml 配置"}
 
     batch: List[Dict[str, Any]] = []
     all_logs: List[Dict[str, Any]] = []
