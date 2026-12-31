@@ -88,6 +88,13 @@ def _run_once() -> Dict[str, Any]:
             },
             active_job_id=job_id,
         )
+        if not ctl.is_stopped():
+            from signals.cycle_watcher import crawl_enabled_channel_bloggers
+
+            crawl_enabled_channel_bloggers(
+                progress=lambda m: print(f"[signals-watch] {m}", flush=True),
+                control=ctl,
+            )
         return result
     except Exception as e:
         traceback.print_exc()

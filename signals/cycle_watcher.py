@@ -105,6 +105,11 @@ def _run_once() -> Dict[str, Any]:
             last_status="ok" if result.get("success") else "error",
             last_message=str(result.get("message") or result.get("error") or ""),
         )
+        if not ctl.is_stopped():
+            crawl_enabled_channel_bloggers(
+                progress=lambda m: print(f"[signals-cycle] {m}", flush=True),
+                control=ctl,
+            )
         return result
     except Exception as e:
         traceback.print_exc()
@@ -115,6 +120,49 @@ def _run_once() -> Dict[str, Any]:
         unregister(job_id)
         with _LOCK:
             _RUNNING_JOB = False
+
+
+def crawl_enabled_channel_bloggers(progress=None, control=None) -> Dict[str, Any]:
+    """按 config/signals_channels.yaml 中 enabled 的推特博主逐个抓主页。
+
+    列表抓取只能拿到 X List 成员的推文；新加到 yaml 的频道若不在列表里就抓不到。
+    每轮重新读取 yaml，因此新加频道在下一轮（或重启后）会自动纳入。
+    channelId 为空不影响抓取（只影响推送时的频道映射）。
+    推送沿用列表信号的 push_enabled。
+    """
+    from signals.pipeline import run_kol_realtime_batch
+    from signals.push import merge_crawl_handles
+    from signals.store import get_config
+
+    def _p(msg: str) -> None:
+        if progress:
+            progress(msg)
+        else:
+            print(msg, flush=True)
+
+    try:
+        handles = merge_crawl_handles([])
+    except Exception as e:
+        _p(f"[signals-channels] 读取 signals_channels.yaml 失败: {e}")
+        return {"success": False, "error": str(e)}
+    if not handles:
+        _p("[signals-channels] signals_channels.yaml 无 enabled 推特博主，跳过")
+        return {"success": True, "handles": [], "message": "无 enabled 博主"}
+    cfg = get_config()
+    _p(f"[signals-channels] 按配置抓取 {len(handles)} 个 enabled 推特博主: " + ", ".join("@" + h for h in handles))
+    try:
+        return run_kol_realtime_batch(
+            handles=handles,
+            cutoff_hours=int(cfg.get("kol_realtime_cutoff_hours") or 24),
+            max_tweets=int(cfg.get("kol_realtime_max_tweets") or 40),
+            session_id="",
+            push_enabled=bool(cfg.get("push_enabled", False)),
+            progress=_p,
+            control=control,
+        )
+    except Exception as e:
+        _p(f"[signals-channels] 配置博主抓取异常: {e}")
+        return {"success": False, "error": str(e)}
 
 
 def _loop() -> None:

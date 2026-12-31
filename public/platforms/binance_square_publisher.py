@@ -2488,7 +2488,7 @@ return {hasEditor: !!ed, editorInModal, fileInputs: ins, editorClass: ed ? ed.cl
         except Exception:
             cur = ""
         if "ventures" in cur or (cur and "/orbit" not in cur):
-            navigate_or_activate(driver, self.square_url)
+            navigate_or_activate(driver, self.square_url, for_publish=True, refresh_on_reuse=True)
             steps.append("orbit_reset")
             human_pause(1.2, 2.0)
         self._click_okx_compose(driver, steps)
@@ -2513,7 +2513,7 @@ return {hasEditor: !!ed, editorInModal, fileInputs: ins, editorClass: ed ? ed.cl
         try:
             cur = (driver.current_url or "").lower()
             if "ventures" in cur or "/orbit" not in cur:
-                navigate_or_activate(driver, self.square_url)
+                navigate_or_activate(driver, self.square_url, for_publish=True, refresh_on_reuse=True)
                 human_pause(1.0, 1.6)
         except Exception:
             pass
@@ -2563,7 +2563,7 @@ return {hasEditor: !!ed, editorInModal, fileInputs: ins, editorClass: ed ? ed.cl
                     if "ventures" in cur2:
                         logger.warning("OKX Selenium 点击仍跳转 ventures，跳过该元素")
                         try:
-                            navigate_or_activate(driver, self.square_url)
+                            navigate_or_activate(driver, self.square_url, for_publish=True, refresh_on_reuse=True)
                             human_pause(0.8, 1.2)
                         except Exception:
                             pass
@@ -2582,7 +2582,7 @@ return {hasEditor: !!ed, editorInModal, fileInputs: ins, editorClass: ed ? ed.cl
                     steps.append("compose")
                 return True
             try:
-                navigate_or_activate(driver, self.square_url)
+                navigate_or_activate(driver, self.square_url, for_publish=True, refresh_on_reuse=True)
                 human_pause(0.8, 1.2)
             except Exception:
                 pass

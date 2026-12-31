@@ -12,7 +12,7 @@ persist_cards: true
 push_enabled: false
 use_order_api: true
 backfill_max_records_per_lead: 950
-last_crawl_at: '2026-12-30T08:37:15+08:00'
+last_crawl_at: '2026-12-31T22:54:35+08:00'
 leads:
 - id: '5230099962881911809'
   name: IMPERIAL TRADE
@@ -22,6 +22,12 @@ leads:
   enabled: true
   favorite: true
   autotrade: true
+- id: '5371241522149852672'
+  name: 预言家阿丁丁
+  tip1: 高胜率跟单，未尝一败，我只需略微出手，就是其他带单员的全部！
+  url: https://www.binance.com/zh-CN/copy-trading/lead-details/5371241522149852672
+  enabled: true
+  favorite: true
 - id: '5152672783936404993'
   name: Alpha猎手2026
   tip1: 专注市场alpha机会。 低杠杆或无杠杆操作，追求高赔率交易。 翻倍建议提取本金。 私域： 邀请码：GxX4BFys

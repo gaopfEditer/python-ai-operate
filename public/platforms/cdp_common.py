@@ -535,10 +535,12 @@ def _score_publish_tab(tab_url: str, want_url: str) -> int:
     if not _same_site(tab_url, want_url):
         return 0
     low = (tab_url or "").lower()
+    sc = _score_site_tab(tab_url, want_url)
+    # 发布只按「所属网站」找页签：同站任意页签都可复用（含跟单/ventures 等），
+    # 之后在该页签内跳到发帖页并刷新，避免每次发布新开页签。被屏蔽路径只降低优先级。
     for blocked in _PUBLISH_TAB_BLOCK:
         if blocked in low:
-            return 0
-    sc = _score_site_tab(tab_url, want_url)
+            return max(min(sc, 40), 40) if sc < 80 else 45
     if sc >= 100:
         return sc
     if any(p in low for p in _PUBLISH_TAB_PREFER):
@@ -1036,6 +1038,28 @@ def navigate_or_activate(
             if refresh_on_reuse:
                 refresh_publish_tab(driver, url)
             return True
+
+    if for_publish:
+        site_tabs = [
+            t for t in _list_page_targets(driver)
+            if _same_site(str(t.get("url") or ""), url)
+        ]
+        if site_tabs:
+            found = (candidates or site_tabs)[0]
+            tid = str(found.get("targetId") or found.get("id") or "")
+            logger.warning(
+                "发布：已有 %d 个同站页签，不新开页签，改为在已有页签内打开并刷新 %s",
+                len(site_tabs),
+                url,
+            )
+            if tid:
+                _navigate_target_background(driver, tid, url)
+                _wait_target_landed_background(driver, tid, url, timeout=max(4.0, timeout))
+                if _switch_to_target_id(driver, tid):
+                    if refresh_on_reuse:
+                        refresh_publish_tab(driver, url, target_id=tid)
+                    return True
+            return False
 
     if for_publish and candidates:
         logger.warning(

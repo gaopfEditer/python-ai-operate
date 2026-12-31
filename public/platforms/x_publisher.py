@@ -98,7 +98,7 @@ class XPublisher:
             editor = self._wait_editor(driver, timeout=25)
             if editor is None:
                 # 回退首页再试
-                navigate_or_activate(driver, HOME_URL)
+                navigate_or_activate(driver, HOME_URL, for_publish=True, refresh_on_reuse=True)
                 human_pause(2.0, 3.5)
                 self._click_home_compose(driver)
                 human_pause(1.5, 2.5)
